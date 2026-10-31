@@ -39,7 +39,7 @@ TARGET = nbt-aad
 
 .PHONY: all clean
 
-all: $(TARGET) test_display test_controls plugin rhmiapp
+all: $(TARGET) test_display test_controls test_lm_layer plugin rhmiapp
 
 $(TARGET): $(OBJS)
 	@echo [LINK] $@
@@ -50,6 +50,11 @@ test_display: test_display.cpp
 	@echo [CXX] test_display.cpp
 	$(CXX) $(CXXFLAGS) -o test_display test_display.cpp -L./lib -lscreen -lang-c++
 	@echo [DONE] Built test_display for QNX armv7le
+
+test_lm_layer: tests/test_lm_layer.cpp src/lm_layer.hpp src/lm_geometry.hpp
+	$(CXX) $(CXXFLAGS) -o $@ tests/test_lm_layer.cpp -lang-c++
+
+src/video_manager.o: src/lm_layer.hpp src/lm_geometry.hpp
 
 test_controls: test_controls.cpp src/dsi_client.cpp src/dsi_client.hpp src/most_msg.hpp src/ctl_wizard.hpp src/ccs_decoder.hpp
 	@echo [CXX] test_controls.cpp
@@ -69,7 +74,7 @@ RHMI_LIBS = $(wildcard $(RHMI_LIBDIR)/libAppFramework.A.so $(RHMI_LIBDIR)/libCor
 .PHONY: rhmiapp
 rhmiapp: rhmiapp/libNbtAad.so
 
-rhmiapp/libNbtAad.so: rhmiapp/nbt_aad_app.cpp
+rhmiapp/libNbtAad.so: rhmiapp/nbt_aad_app.cpp src/lm_layer.hpp src/lm_geometry.hpp
 	@echo [BUILD] PluginApp $@
 	$(PLUGIN_CXX) $(PLUGIN_CXXFLAGS) -shared -Wl,-soname,libNbtAad.so -o $@ rhmiapp/nbt_aad_app.cpp $(RHMI_LIBS) -Wl,--allow-shlib-undefined -lang-c++
 	@echo [DONE] Built $@ - install with NbtAad.manifest, NbtAad.xml, NbtAad_ALL_*.zip into Plugins/NbtAad
@@ -95,4 +100,4 @@ plugin/plugin_check: plugin/plugin_check.cpp plugin/plugin_abi.hpp
 
 clean:
 	@echo [CLEAN] Removing object files and binaries
-	rm -f $(OBJS) $(TARGET) test_display test_controls plugin/libhmiaad.so plugin/plugin_check
+	rm -f $(OBJS) $(TARGET) test_display test_controls test_lm_layer plugin/libhmiaad.so plugin/plugin_check rhmiapp/libNbtAad.so

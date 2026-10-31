@@ -33,7 +33,8 @@ public:
 
     // CarPlay hand-off (NBT_CP_HANDOFF, default on; see video_manager.cpp). prepareForSession(): before an Android
     // Auto session starts (creates or rebuilds the decoder context). retuneForCarPlay(): main thread, a while after a
-    // session ended. fixCarPlayLayer(): LayerManager layer 0x800d0000 visible and full screen (setVisible(true)).
+    // session ended. fixCarPlayLayer(): temporarily sets layer 0x800d0000 full screen/visible,
+    // only after its complete native snapshot was journaled. Hiding restores that snapshot.
     static bool cpHandoff();
     bool prepareForSession();
     bool retuneForCarPlay();

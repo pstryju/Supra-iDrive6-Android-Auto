@@ -3,6 +3,7 @@
 #include "video_manager.hpp"
 #include "car_config.hpp"
 #include "lm_geometry.hpp"
+#include "lm_layer.hpp"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +15,7 @@
 #include <sys/dispatch.h>
 #include <sys/time.h>
 #include <time.h>
+#include <signal.h>
 
 // Experiment overrides (defaults keep the proven 1280x480 behaviour):
 //   NBT_VID_SRC_H = height declared to mdev (coded stream height = the phone's 1280x720 canvas, default 720)
@@ -27,6 +29,56 @@ static int vidEnvInt(const char* name, int def) {
 static const char* const kLmSaved = "/dev/shmem/nbt-aad-lm1280";
 static nbt::LmGeometry g_lmFactory;
 static bool g_lmHave = false;
+static bool g_cpLayerLease = false;
+
+static bool writeCpLayer(void*,const char* property,const nbt::LmRect* rect,int visible) {
+    char cmd[192];
+    if(rect) snprintf(cmd,sizeof(cmd),"/opt/sys/bin/LayerManagerControl set layer 0x800d0000 %s region %d %d %d %d 2>/dev/null",
+        property,rect->x,rect->y,rect->w,rect->h);
+    else snprintf(cmd,sizeof(cmd),"/opt/sys/bin/LayerManagerControl set layer 0x800d0000 visibility %d 2>/dev/null",visible);
+    return system(cmd)==0;
+}
+
+static bool restoreFactoryLayer() {
+    g_cpLayerLease=false;
+    if(access(nbt::kCpLayerJournal,F_OK)!=0)return true;
+    nbt::LmLayerSnapshot saved;
+    if(!nbt::lmLayerLoad(nbt::kCpLayerJournal,saved)) {
+        printf("[VideoManager] CP layer journal invalid: retained; layer override disabled\n");return false;
+    }
+    if(saved.owner!=(long)getpid() && (kill((pid_t)saved.owner,0)==0||errno!=ESRCH)) {
+        printf("[VideoManager] CP layer journal belongs to live/unknown pid %ld: left untouched\n",saved.owner);return false;
+    }
+    if(!nbt::lmLayerRestore(nbt::kCpLayerJournal,&writeCpLayer,NULL,saved.owner)) {
+        printf("[VideoManager] CP layer restore failed: original journal retained for retry\n");return false;
+    }
+    printf("[VideoManager] CP layer restored: source %d,%d %dx%d, destination %d,%d %dx%d, visibility %d\n",
+        saved.geometry.src.x,saved.geometry.src.y,saved.geometry.src.w,saved.geometry.src.h,
+        saved.geometry.dst.x,saved.geometry.dst.y,saved.geometry.dst.w,saved.geometry.dst.h,saved.visible);
+    return true;
+}
+
+static bool captureFactoryLayer() {
+    if(g_cpLayerLease)return true;
+    // Finish an interrupted handoff before sampling another original state.
+    if(!restoreFactoryLayer())return false;
+    char out[4096];size_t n=0;int status=-1;
+    FILE* p=popen("/opt/sys/bin/LayerManagerControl get layer 0x800d0000 2>&1","r");
+    if(p){n=fread(out,1,sizeof(out)-1,p);bool readOk=!ferror(p);status=pclose(p);if(!readOk)status=-1;}
+    out[n]=0;
+    nbt::LmLayerSnapshot saved;
+    if(status!=0||!nbt::lmLayerParse(out,(long)getpid(),saved)) {
+        printf("[VideoManager] CP layer absent or geometry/visibility unreadable: layer left untouched\n");return false;
+    }
+    if(!nbt::lmLayerSave(nbt::kCpLayerJournal,saved)) {
+        printf("[VideoManager] Cannot save CP layer journal: layer left untouched\n");return false;
+    }
+    g_cpLayerLease=true;
+    printf("[VideoManager] CP layer captured before AA: source %d,%d %dx%d, destination %d,%d %dx%d, visibility %d\n",
+        saved.geometry.src.x,saved.geometry.src.y,saved.geometry.src.w,saved.geometry.src.h,
+        saved.geometry.dst.x,saved.geometry.dst.y,saved.geometry.dst.w,saved.geometry.dst.h,saved.visible);
+    return true;
+}
 
 static void captureFactoryGeometry() {
     const nbt::CarConfig& cc = nbt::carConfig();
@@ -261,6 +313,7 @@ bool VideoManager::init(uint32_t width, uint32_t height, uint32_t fps) {
     // Surface 1280's factory CarPlay geometry (read-only) and the repair of what a SIGKILLed daemon left behind.
     captureFactoryGeometry();
     restoreFactoryGeometry();   // no-op normally
+    restoreFactoryLayer();      // finish a previous daemon's interrupted layer handoff
     // CarPlay hand-off: the window is created only when an Android Auto phone connects. Its id string "1280" is the
     // one Connectivity's CarPlay window uses, and LayerManager binds surface 1280 to the newest window with that id:
     // created at start ("Start automatically" + an iPhone first after boot), it took surface 1280 away from CarPlay,
@@ -386,6 +439,7 @@ void VideoManager::stop() {
         setVisible(false);
         system("/opt/sys/bin/LayerManagerControl set surface 256 visibility 1 2>/dev/null");
     }
+    restoreFactoryLayer(); // also retry a previously failed layer restore
 
     pthread_mutex_lock(&queue_mutex_);
     bool had_worker = worker_running_;
@@ -819,15 +873,17 @@ bool VideoManager::decoderInCarPlayMode() {
 // iDrive leaves it at visibility 0 and offset (x=54 y=-46 on the MINI F56): Android Auto then stays black or only
 // covers part of the screen. Not present before the first CarPlay use (the command then just fails).
 void VideoManager::fixCarPlayLayer() {
+    if(!g_cpLayerLease)return; // snapshot failed / layer absent: do not guess its native state
     const nbt::CarConfig& cc = nbt::carConfig();
-    char cmd[160];
-    snprintf(cmd, sizeof(cmd), "/opt/sys/bin/LayerManagerControl set layer 0x800d0000 source region 0 0 %d %d >/dev/null 2>&1",
-             cc.screenW, cc.screenH);
-    system(cmd);
-    snprintf(cmd, sizeof(cmd), "/opt/sys/bin/LayerManagerControl set layer 0x800d0000 destination region 0 0 %d %d >/dev/null 2>&1",
-             cc.screenW, cc.screenH);
-    system(cmd);
-    system("/opt/sys/bin/LayerManagerControl set layer 0x800d0000 visibility 1 >/dev/null 2>&1");
+    nbt::LmLayerSnapshot aa;
+    aa.owner=(long)getpid();aa.visible=1;
+    aa.geometry.src.x=aa.geometry.src.y=aa.geometry.dst.x=aa.geometry.dst.y=0;
+    aa.geometry.src.w=aa.geometry.dst.w=cc.screenW;aa.geometry.src.h=aa.geometry.dst.h=cc.screenH;
+    aa.geometry.src.valid=aa.geometry.dst.valid=true;
+    if(!nbt::lmLayerApply(aa,&writeCpLayer,NULL)) {
+        printf("[VideoManager] CP layer AA override failed: restoring captured native state\n");
+        restoreFactoryLayer();
+    }
 }
 
 // ---- session lifecycle ------------------------------------------------------------------------
@@ -857,10 +913,12 @@ bool VideoManager::workerRunning() {
 }
 
 void VideoManager::setVisible(bool visible) {
-    sink_.is_visible = visible;
     // No window yet (CarPlay hand-off, no Android Auto phone so far): there is nothing of ours to show or hide, and
     // every LayerManager call below would act on the factory CarPlay's surface 1280.
-    if (!window_ready_) return;
+    if (!window_ready_) { sink_.is_visible=visible;return; }
+    // Capture before Screen visibility or any LayerManager show operation.
+    if(visible)captureFactoryLayer();
+    sink_.is_visible = visible;
     int32_t z_order = visible ? NBT_SCREEN_ZORDER_ACTIVE : NBT_SCREEN_ZORDER_BACKGROUND;
     int vis = visible ? 1 : 0;
     if (sink_.win) {
@@ -897,7 +955,10 @@ void VideoManager::setVisible(bool visible) {
     printf("[VideoManager] Screen overlay visibility changed: %s (Z-Order: %d, %ld ms)\n",
            visible ? "VISIBLE" : "HIDDEN", z_order, ms);
     if (visible) fixCarPlayLayer();
-    else restoreFactoryGeometry();   // the factory CarPlay shares surface 1280: give it its own regions back
+    else {
+        restoreFactoryGeometry();
+        restoreFactoryLayer();       // restore the layer as well as its surface
+    }
 }
 
 int VideoManager::surface1280Visible() {

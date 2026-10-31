@@ -51,6 +51,7 @@
 #include <arpa/inet.h>
 #include <pthread.h>
 #include "../src/usb_log.hpp"
+#include "../src/lm_layer.hpp"
 #include "cds_parse.hpp"
 #include "boot_guard.hpp"
 #ifdef __QNX__
@@ -58,7 +59,7 @@
 #include <sys/slogcodes.h>
 #endif
 
-#define NBT_AAD_APP_VERSION "rhmiapp-22 (" __DATE__ " " __TIME__ ")"
+#define NBT_AAD_APP_VERSION "rhmiapp-34-cp-layer-restore (" __DATE__ " " __TIME__ ")"
 
 extern char** environ;
 
@@ -984,13 +985,13 @@ void beginStop(bool restart) {
 const char* const kLmTool  = "/opt/sys/bin/LayerManagerControl";
 const char* const kLmSaved = "/dev/shmem/nbt-aad-lm1280";   // "src x y w h dst x y w h" (src/lm_geometry.hpp)
 
-void runLm(const char* a1, const char* a2, const char* a3, const char* a4, const char* a5 = NULL,
+bool runLm(const char* a1, const char* a2, const char* a3, const char* a4, const char* a5 = NULL,
            const char* a6 = NULL, const char* a7 = NULL, const char* a8 = NULL, const char* a9 = NULL) {
     char* argv[] = { const_cast<char*>(kLmTool), const_cast<char*>(a1), const_cast<char*>(a2), const_cast<char*>(a3),
                      const_cast<char*>(a4), const_cast<char*>(a5), const_cast<char*>(a6), const_cast<char*>(a7),
                      const_cast<char*>(a8), const_cast<char*>(a9), NULL };
     int nul = open("/dev/null", O_RDWR);
-    if (nul < 0) return;
+    if (nul < 0) return false;
     pid_t pid = -1;
 #ifdef __QNX__
     int fdmap[3] = { nul, nul, nul };
@@ -1009,7 +1010,22 @@ void runLm(const char* a1, const char* a2, const char* a3, const char* a4, const
     posix_spawn_file_actions_destroy(&fa);
 #endif
     close(nul);
-    if (pid > 0) { int st; waitpid(pid, &st, 0); }    // in order, like the daemon's system() calls
+    if (pid > 0) {
+        int st=0;pid_t waited;
+        do { waited=waitpid(pid,&st,0); } while(waited<0&&errno==EINTR);
+        return waited==pid&&WIFEXITED(st)&&WEXITSTATUS(st)==0;
+    }
+    return false;
+}
+
+bool recoverCpLayerProperty(void*,const char* property,const nbt::LmRect* rect,int visible) {
+    if(rect) {
+        char v[4][16];
+        snprintf(v[0],sizeof(v[0]),"%d",rect->x);snprintf(v[1],sizeof(v[1]),"%d",rect->y);
+        snprintf(v[2],sizeof(v[2]),"%d",rect->w);snprintf(v[3],sizeof(v[3]),"%d",rect->h);
+        return runLm("set","layer","0x800d0000",property,"region",v[0],v[1],v[2],v[3]);
+    }
+    return runLm("set","layer","0x800d0000","visibility",visible?"1":"0");
 }
 
 void recoverScreenIfUnclean() {
@@ -1019,7 +1035,7 @@ void recoverScreenIfUnclean() {
     int pid = 0, ov = 0;
     int n = fscanf(f, "%23s %d %d", st, &pid, &ov);
     fclose(f);
-    if (n < 2 || pid <= 0 || pidAlive(pid)) return;
+    if (n < 2 || pid <= 0 || pidAlive(pid) || controlPortBusy()) return;
     alog("nbt-aad pid %d is gone without a clean exit (state '%s', overlay %d): restoring the screen", pid, st, n >= 3 ? ov : 0);
     if (n >= 3 && ov) {                                  // Android Auto was on screen: the daemon's hide sequence
         runLm("set", "layer", "0x80000000", "render", "order", "0x100");
@@ -1040,6 +1056,17 @@ void recoverScreenIfUnclean() {
         alog("no saved CarPlay geometry (%s): surface 1280 regions left as they are", kLmSaved);
     }
     if (g) fclose(g);
+    if(access(nbt::kCpLayerJournal,F_OK)==0) {
+        nbt::LmLayerSnapshot saved;
+        if(!nbt::lmLayerLoad(nbt::kCpLayerJournal,saved)) {
+            alog("CP layer recovery: invalid journal retained; no layer writes");
+        } else if(pidAlive((int)saved.owner)) {
+            alog("CP layer recovery: journal owner %ld is alive; no layer writes",saved.owner);
+        } else if(nbt::lmLayerRestore(nbt::kCpLayerJournal,&recoverCpLayerProperty,NULL,saved.owner)) {
+            alog("CP layer recovered after unclean exit: destination %d,%d %dx%d, visibility %d",
+                saved.geometry.dst.x,saved.geometry.dst.y,saved.geometry.dst.w,saved.geometry.dst.h,saved.visible);
+        } else alog("CP layer recovery failed; original journal retained for retry");
+    }
     unlink(kStateFile);
 }
 
