@@ -1,0 +1,2 @@
+# QNX /bin/sh cannot execute Windows CRLF scripts.
+*.sh text eol=lf

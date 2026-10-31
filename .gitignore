@@ -1,0 +1,7 @@
+# Legacy SDK path; environment now lives in ../qnx650-docker/.local-qnx.
+/.local-qnx/
+/build/
+# Local one-off commit helper and compiler listing files.
+/tools/commit-touch-fix.ps1
+/milestone-7/rhmiapp/home_shortcut.s
+/milestone-7/rhmiapp/nbt_aad_app.s
