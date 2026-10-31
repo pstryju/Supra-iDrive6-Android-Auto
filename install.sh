@@ -49,21 +49,13 @@ for file in NbtAad_Direct.xml NbtAad_Multimedia.xml home-label.txt home-icon.png
         exit 1
     fi
 done
+if [ -d "$SOURCE/home-branding" ]; then
+    echo 'ERROR: Experimental widget payload is not supported on develop.'
+    echo 'Use a fresh stable build, or the experiment/aa-home-branding branch.'
+    exit 1
+fi
 echo "Installing from: $SOURCE"
 mount -o remount rw /fs/sda0
-if [ -d "$SOURCE/home-branding" ]; then
-    [ -s "$SOURCE/home-branding/home-branding-check" ] || { echo 'ERROR: Branding checker missing.'; exit 1; }
-    mkdir -p /fs/sda0/var/tmp
-    checker=/fs/sda0/var/tmp/nbt-aad-branding-check-$$
-    cp "$SOURCE/home-branding/home-branding-check" "$checker"
-    chmod 755 "$checker"
-    if ! "$checker" "$SOURCE/home-branding"; then
-        rm -f "$checker"
-        echo 'ERROR: Branding profile check failed. Installation stopped.'
-        exit 1
-    fi
-    rm -f "$checker"
-fi
 mkdir -p "$APP" "$HMI"
 
 # Stage first and rename old files instead of overwriting loaded binaries.
@@ -100,29 +92,6 @@ if [ "$WITH_TOOLS" = 1 ]; then
     for file in test_display test_controls; do
         install_file "$SOURCE/tools/$file" "$APP/tools/$file" 755
     done
-fi
-if [ -d "$SOURCE/home-branding" ]; then
-    BASE=/opt/hmi/ID5/data/ro/bmw/id6l
-    mkdir -p "$BASE/widgetasset/NbtAad_Pad/resources"
-    for file in ID56SeeNowTablet.pbw LT_State_ID6L_CarPlay_Pad.pbw; do
-        if [ ! -e "$BASE/widget/$file.nbt-aad-original" ]; then
-            cp "$BASE/widget/$file" "$BASE/widget/$file.nbt-aad-original"
-        fi
-        install_file "$SOURCE/home-branding/widget/$file" "$BASE/widget/$file" 644
-    done
-    install_file "$SOURCE/home-branding/widgetasset/NbtAad_Pad/widget.pbw" "$BASE/widgetasset/NbtAad_Pad/widget.pbw" 644
-    for file in carplay_inactive.png carplay_selected.png carplay_touch.png; do
-        install_file "$SOURCE/home-branding/widgetasset/NbtAad_Pad/resources/$file" "$BASE/widgetasset/NbtAad_Pad/resources/$file" 644
-    done
-    if [ ! -e "$BASE/widgetasset/resources.pbr.nbt-aad-original" ]; then
-        cp "$BASE/widgetasset/resources.pbr" "$BASE/widgetasset/resources.pbr.nbt-aad-original"
-    fi
-    # Publish the new asset bundle only after all of its files exist.
-    install_file "$SOURCE/home-branding/widgetasset/resources.pbr" "$BASE/widgetasset/resources.pbr" 644
-    echo 'Installed conditional AA appearance; factory CarPlay resources preserved.'
-fi
-if [ -s "$SOURCE/restore-home-branding.sh" ]; then
-    install_file "$SOURCE/restore-home-branding.sh" "$APP/restore-home-branding.sh" 755
 fi
 # Manifest last: publish the new plugin after its files exist.
 install_file "$SOURCE/NbtAad.manifest" "$HMI/NbtAad.manifest" 644

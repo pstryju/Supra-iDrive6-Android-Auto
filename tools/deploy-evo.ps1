@@ -19,7 +19,7 @@ foreach ($name in $files) {
     $item = Get-Item -LiteralPath (Join-Path $PayloadDirectory $name)
     if ($item.PSIsContainer -or $item.Length -eq 0) { throw "Missing or empty payload file: $name" }
 }
-foreach ($name in @('NbtAad_Direct.xml', 'NbtAad_Multimedia.xml', 'home-label.txt', 'home-icon.png', 'restore-home-branding.sh')) {
+foreach ($name in @('NbtAad_Direct.xml', 'NbtAad_Multimedia.xml', 'home-label.txt', 'home-icon.png')) {
     $path = Join-Path $PayloadDirectory $name
     if (Test-Path -LiteralPath $path) {
         $item = Get-Item -LiteralPath $path
@@ -33,10 +33,8 @@ if ($WithTools) {
         if ($item.PSIsContainer -or $item.Length -eq 0) { throw "Missing or empty tool: $name" }
     }
 }
-$brandingDirectory = Join-Path $PayloadDirectory 'home-branding'
-$hasBranding = Test-Path -LiteralPath $brandingDirectory
-if ($hasBranding -and -not (Test-Path -LiteralPath (Join-Path $brandingDirectory 'home-branding-check'))) {
-    throw 'Incomplete home-branding payload: checker missing.'
+if (Test-Path -LiteralPath (Join-Path $PayloadDirectory 'home-branding')) {
+    throw 'Experimental widget payload is not supported on develop. Rebuild before deployment.'
 }
 
 $options = @('-o', 'HostKeyAlgorithms=+ssh-rsa', '-o', 'PubkeyAcceptedAlgorithms=+ssh-rsa', '-o', 'MACs=+hmac-sha1',
@@ -85,8 +83,6 @@ finish() {
         for file in ./* ./tools/*; do
             if [ -f "$file" ]; then rm -f "$file"; fi
         done
-        # This is only the freshly created upload directory, never /opt/hmi.
-        if [ -d ./home-branding ]; then rm -rf ./home-branding; fi
         if [ -d ./tools ]; then rmdir ./tools; fi
         stage=$PWD
         cd /fs/sda0/var/tmp
@@ -121,9 +117,6 @@ try {
     try {
         $localFiles = @($files | ForEach-Object { './' + $_ })
         Invoke-TransferCommand $scpExe ($options + @('-O', '-P', "$Port") + $localFiles + @("${destination}:$stage/")) -Step 'Upload application files'
-        if ($hasBranding) {
-            Invoke-TransferCommand $scpExe ($options + @('-O', '-r', '-P', "$Port", './home-branding', "${destination}:$stage/")) -Step 'Upload conditional home shortcut appearance'
-        }
         if ($WithTools) {
             Invoke-TransferCommand $scpExe ($options + @('-O', '-P', "$Port", './tools/test_display', './tools/test_controls', "${destination}:$stage/tools/")) -Step 'Upload tools'
         }

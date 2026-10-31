@@ -2,8 +2,6 @@ param(
     [string]$ImageName = 'qnx650-sdk',
     [string]$PythonImage = 'python:3.12-slim',
     [string]$OutputDirectory,
-    [string]$HmiDataDirectory = (Join-Path $env:USERPROFILE 'evo/opt/hmi/ID5/data/ro'),
-    [switch]$EnableHomeBranding,
     [string]$QnxDirectory
 )
 
@@ -79,27 +77,11 @@ if (Test-Path -LiteralPath (Join-Path $sourceDirectory 'rhmiapp/home-label.txt')
 $generated = @('NbtAad_ALL_Texts.zip', 'NbtAad_ALL_Images.zip')
 $exportedPaths = New-Object 'System.Collections.Generic.List[string]'
 try {
-    $brandingDirectory = Join-Path $staging 'home-branding'
-    $hasBranding = [bool]$EnableHomeBranding
-    if ($hasBranding) {
-        if (-not (Test-Path -LiteralPath (Join-Path $sourceDirectory 'rhmiapp/home_branding_profile.hpp'))) {
-            throw 'This source revision does not include the experimental home branding implementation.'
-        }
-        if (-not (Test-Path -LiteralPath (Join-Path $HmiDataDirectory 'bmw/id6l/widget/ID56SeeNowTablet.pbw'))) {
-            throw 'Experimental home branding requires a supported -HmiDataDirectory.'
-        }
-        & (Join-Path $PSScriptRoot 'make-home-branding.ps1') -HmiDataDirectory $HmiDataDirectory -OutputDirectory $brandingDirectory
-    } else {
-        Write-Host 'Native home appearance experiment disabled; factory widget appearance is retained.'
-    }
     Write-Host 'Building every QNX target from milestone-7/Makefile...'
     Invoke-Docker -DockerArgs @('create', '--name', $sdkContainer, '--network', 'none', $ImageName,
         'make', '-B', '-C', '/src/milestone-7', 'all')
     $containers.Add($sdkContainer)
     Invoke-Docker -DockerArgs @('cp', $sourceDirectory, "${sdkContainer}:/src/")
-    if ($hasBranding) {
-        Invoke-Docker -DockerArgs @('cp', (Join-Path $brandingDirectory 'home_branding_profile.hpp'), "${sdkContainer}:/src/milestone-7/rhmiapp/home_branding_profile.hpp")
-    }
     Invoke-Docker -DockerArgs @('cp', $licenseFile, "${sdkContainer}:/etc/qnx/license/licenses")
     Invoke-Docker -DockerArgs @('start', '--attach', $sdkContainer)
     $state = & $dockerExe inspect --format '{{.State.ExitCode}}' $sdkContainer
@@ -112,16 +94,6 @@ try {
         Assert-ArmBinary -Path $destination
         $exportedPaths.Add($pair[1])
     }
-    if ($hasBranding) {
-        $checker = Join-Path $brandingDirectory 'home-branding-check'
-        Invoke-Docker -DockerArgs @('cp', "${sdkContainer}:/src/milestone-7/home_branding_check", $checker)
-        Assert-ArmBinary -Path $checker -ExpectedElfType 2
-        foreach ($item in Get-ChildItem -LiteralPath $brandingDirectory -File -Recurse) {
-            $relative = $item.FullName.Substring($staging.Length + 1).Replace('\','/')
-            $exportedPaths.Add($relative)
-        }
-    }
-
     Write-Host 'Regenerating text and image archives from current source assets...'
     # The SDK runtime does not include Python. Use a separate container without
     # a license or network access; Docker may first need to pull its base image.
@@ -160,8 +132,6 @@ try {
     $exportedPaths.Add('install.sh')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'deploy-evo.ps1') -Destination (Join-Path $staging 'deploy-evo.ps1')
     $exportedPaths.Add('deploy-evo.ps1')
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'restore-home-branding.sh') -Destination (Join-Path $staging 'restore-home-branding.sh')
-    $exportedPaths.Add('restore-home-branding.sh')
 
     $hashes = foreach ($relativePath in $exportedPaths) {
         $hash = Get-FileHash -LiteralPath (Join-Path $staging $relativePath) -Algorithm SHA256
@@ -177,17 +147,14 @@ try {
     $metadata | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $staging 'build-info.json') -Encoding UTF8
     $exportedPaths.Add('build-info.json')
 
-    # An old appearance payload must not be deployed with an unbranded build.
-    # Archive it only once the new build has passed all checks.
-    if (-not $hasBranding) {
-        $oldBranding = [IO.Path]::GetFullPath((Join-Path $OutputDirectory 'home-branding'))
-        $archivedBranding = [IO.Path]::GetFullPath((Join-Path $OutputDirectory "disabled-home-branding-$runId"))
-        $outputPrefix = [IO.Path]::GetFullPath($OutputDirectory).TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
-        if (-not $oldBranding.StartsWith($outputPrefix) -or -not $archivedBranding.StartsWith($outputPrefix)) {
-            throw 'Invalid branding archive path.'
-        }
-        if (Test-Path -LiteralPath $oldBranding) { Move-Item -LiteralPath $oldBranding -Destination $archivedBranding }
+    # Quarantine old experimental output so stable deploy cannot pick it up.
+    $oldBranding = [IO.Path]::GetFullPath((Join-Path $OutputDirectory 'home-branding'))
+    $archivedBranding = [IO.Path]::GetFullPath((Join-Path $OutputDirectory "disabled-home-branding-$runId"))
+    $outputPrefix = [IO.Path]::GetFullPath($OutputDirectory).TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
+    if (-not $oldBranding.StartsWith($outputPrefix) -or -not $archivedBranding.StartsWith($outputPrefix)) {
+        throw 'Invalid branding archive path.'
     }
+    if (Test-Path -LiteralPath $oldBranding) { Move-Item -LiteralPath $oldBranding -Destination $archivedBranding }
     # Publish only after all targets, resources, and validations succeeded.
     # On failure, leave the previous published artifacts and staging for inspection.
     foreach ($relativePath in $exportedPaths) {
@@ -197,12 +164,6 @@ try {
     }
     Remove-Item -LiteralPath (Join-Path $staging 'tools') -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath (Join-Path $staging 'legacy') -ErrorAction SilentlyContinue
-    if ($hasBranding) {
-        # Every file was published above. Remove only verified staging folders.
-        $resolvedBranding = [IO.Path]::GetFullPath($brandingDirectory)
-        if (-not $resolvedBranding.StartsWith([IO.Path]::GetFullPath($staging) + [IO.Path]::DirectorySeparatorChar)) { throw 'Invalid branding staging path.' }
-        Remove-Item -LiteralPath $resolvedBranding -Recurse
-    }
     Remove-Item -LiteralPath $staging
     Write-Host "BUILD ALL OK: $OutputDirectory"
     Write-Host 'Install the six main application files from the output root. tools/ and legacy/ are separate artifacts.'

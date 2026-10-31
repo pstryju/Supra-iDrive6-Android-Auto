@@ -13,9 +13,8 @@ Windows development scripts:
 See [BUILD-PL.md](BUILD-PL.md) for setup and usage. The SDK and license live
 outside this repository in the sibling `qnx650-docker` directory.
 
-The home-branding generators are experimental reproduction helpers, disabled
-by default. Their rendering has known regressions; the restore script returns
-the original widget files after an experimental installation.
+The develop branch retains factory CarPlay shortcut artwork and caption.
+Experimental AA widget appearance lives on experiment/aa-home-branding.
 
 Run the Node tests with `node --test tools/tests/*.test.mjs`. Firmware-specific
 checks additionally use `NBT_HMI_DIR` (the ID5 directory) and `NBT_HMI_DATA`

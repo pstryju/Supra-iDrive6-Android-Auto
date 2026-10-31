@@ -74,9 +74,11 @@ RHMI_LIBS = $(wildcard $(RHMI_LIBDIR)/libAppFramework.A.so $(RHMI_LIBDIR)/libCor
 .PHONY: rhmiapp
 rhmiapp: rhmiapp/libNbtAad.so
 
-rhmiapp/libNbtAad.so: rhmiapp/nbt_aad_app.cpp src/lm_layer.hpp src/lm_geometry.hpp
+RHMI_SRCS = rhmiapp/nbt_aad_app.cpp rhmiapp/home_shortcut.cpp rhmiapp/home_visibility.cpp rhmiapp/home_selection.cpp
+
+rhmiapp/libNbtAad.so: $(RHMI_SRCS) rhmiapp/home_shortcut.hpp rhmiapp/home_visibility.hpp rhmiapp/home_selection.hpp src/lm_layer.hpp src/lm_geometry.hpp
 	@echo [BUILD] PluginApp $@
-	$(PLUGIN_CXX) $(PLUGIN_CXXFLAGS) -shared -Wl,-soname,libNbtAad.so -o $@ rhmiapp/nbt_aad_app.cpp $(RHMI_LIBS) -Wl,--allow-shlib-undefined -lang-c++
+	$(PLUGIN_CXX) $(PLUGIN_CXXFLAGS) -shared -Wl,-soname,libNbtAad.so -o $@ $(RHMI_SRCS) $(RHMI_LIBS) -Wl,--allow-shlib-undefined -lang-c++
 	@echo [DONE] Built $@ - install with NbtAad.manifest, NbtAad.xml, NbtAad_ALL_*.zip into Plugins/NbtAad
 
 .PHONY: plugin

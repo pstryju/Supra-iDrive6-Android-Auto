@@ -54,12 +54,13 @@
 #include "../src/lm_layer.hpp"
 #include "cds_parse.hpp"
 #include "boot_guard.hpp"
+#include "home_shortcut.hpp"
 #ifdef __QNX__
 #include <sys/slog.h>
 #include <sys/slogcodes.h>
 #endif
 
-#define NBT_AAD_APP_VERSION "rhmiapp-34-cp-layer-restore (" __DATE__ " " __TIME__ ")"
+#define NBT_AAD_APP_VERSION "rhmiapp-35-home-shortcut (" __DATE__ " " __TIME__ ")"
 
 extern char** environ;
 
@@ -1352,6 +1353,10 @@ void statusRun(void* /*self*/) {
     serviceAutostart();
     DaemonState d = readDaemonState();
     bool connecting = !strcmp(d.state, "connecting"), connected = !strcmp(d.state, "connected");
+    if (nbt::home::poll(connected) && connected && !g_stopPid) {
+        alog("home shortcut selected: restoring Android Auto");
+        startDaemonOrShow();
+    }
 
     unsigned want = connecting ? kTextConnecting : kTextDefault;          // the Media/Radio entry row
     if (want != g_shownText) {
@@ -1490,7 +1495,10 @@ void addAction(bmw::PluginApp* self, unsigned id, bool (*stub)(void*, const bmw:
     self->addHandler(id, d);
 }
 
+void homeShortcutLog(const char* message) { alog("%s", message); }
+
 bool appOnInit(bmw::PluginApp* self) {
+    nbt::home::start(&homeShortcutLog);
     addAction(self, kEntryAction, &onEntryAction);
     addAction(self, kActStart, &onStartRow);
     addAction(self, kActStop, &onStopRow);
@@ -1532,6 +1540,7 @@ void appOnError(bmw::PluginApp* /*self*/, unsigned code, const bmw::BasicString<
 
 void appOnFinalize(bmw::PluginApp* self) {
     alog("onFinalize");
+    nbt::home::stop();
     g_runApp = NULL;
     self->onFinalize();
 }

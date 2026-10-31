@@ -65,8 +65,9 @@ Nie sprawdza sum ani nie wycofuje calej instalacji po bledzie pozniejszego pliku
 
 Alternatywne XML sa kopiowane pod wlasnymi nazwami, bez ich aktywowania.
 Pliki home-label.txt (jesli jest w danej rewizji zrodel) i home-icon.png sa
-zasobami eksperymentalnego skrotu. Instalator je kopiuje, ale nie wlacza funkcji.
-Skrot i jego eksperymentalny wyglad wymagaja osobnej implementacji w HMI.
+zasobami skrotu. Instalator je kopiuje, ale nie wlacza funkcji.
+Na develop skrot zachowuje fabryczna grafike i napis Apple CarPlay.
+Instalator nie zmienia plikow fabrycznych widgetow.
 Narzedzia mozna opcjonalnie zainstalowac do /opt/aa/tools:
 
 ```sh
@@ -115,7 +116,7 @@ Katalog build jest ignorowany przez Git. Pozostale milestones nie sa budowane.
 Testy regresyjne z `tests/` nie sa uruchamiane przez `make all` ani ten skrypt.
 
 Parametry opcjonalne: `-ImageName`, `-PythonImage`, `-OutputDirectory`,
-`-QnxDirectory`, `-HmiDataDirectory`, `-EnableHomeBranding`.
-Eksperyment wygladu skrotu jest domyslnie wylaczony.
+`-QnxDirectory`.
+Eksperymentalny wyglad widgetu jest tylko na branchu experiment/aa-home-branding.
 Przy bledzie kompilacji lub generowania zasobow poprzednie wyniki pozostaja;
 nieudana proba moze zostawic katalog `build/.staging-...` do analizy.

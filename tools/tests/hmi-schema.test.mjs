@@ -1,9 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import {extractDescriptor,firmwareSchemas,registry,decode} from '../inspect-hmi-schema.mjs';
-import {patchPanel} from '../make-home-branding.mjs';
 const root=process.env.NBT_HMI_DIR;
 test('descriptor extraction rejects wrong length and absent schemas',()=>{
  assert.throws(()=>extractDescriptor(Buffer.from('not a descriptor'),'Common.proto',10),/No valid/);
@@ -27,21 +24,4 @@ test('firmware descriptors prove 14 is ASCII, 15 resource ID, and AssetId is a d
  assert.equal(types.messages.get('TVariant').fields.find(x=>x.number===11).name,'AssetId');
  assert.equal(types.enums.get('TEOperatorType').values.find(x=>x.value===18).name,'TEOperatorType_IfThenElse');
  assert.equal(types.enums.get('TEProviderSource').values.find(x=>x.value===1).name,'TEProviderSource_IntModelValue');
-});
-test('version 32 declares an ASCII operation while supplying AssetId; factory uses a direct asset binding',{skip:!root},()=>{
- const types=registry(firmwareSchemas(root));
- const bytes=fs.readFileSync(path.join(root,'data/ro/bmw/id6l/widget/LT_State_ID6L_CarPlay_Pad.pbw'));
- const panel=b=>decode(b,'HmiWidget.TWidgetCollection',types).widget.find(x=>x.type.valueString==='eWidgetType_CarPlayPanel');
- const image=p=>p.child.find(x=>x.identifier.valueString==='CarPlayPad').modelbinding.find(x=>x.key.valueString==='eParam_AssetId').binding;
- const stock=panel(bytes),modified=panel(patchPanel(bytes));
- assert.equal(image(stock).key.valueString,'eParam_AssetId_Pad');
- assert.equal(image(stock).provider.source.name,'TEProviderSource_IntModelValue');
- const operation=image(modified).provider.operation;
- assert.equal(operation.dataType[1].name,'TEDataType_AsciiString');
- assert.equal(operation.operand[1].provider.variant.AssetId,'NbtAad_Pad');
- // The default CP asset is also identified by TVariant.AssetId; it is not
- // evidence that an ASCII conditional can switch that value representation.
- assert.ok(JSON.stringify(stock).includes('"AssetId":"AppleCarPlay_Pad"'));
- assert.ok(stock.layout?.length);
- assert.deepEqual(modified.layout,stock.layout);
 });
