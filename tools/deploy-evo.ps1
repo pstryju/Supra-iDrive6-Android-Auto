@@ -6,7 +6,9 @@ param(
     [string]$User = 'root',
     [string]$IdentityFile,
     [string]$PayloadDirectory = $PSScriptRoot,
-    [switch]$WithTools
+    [switch]$WithTools,
+    [string]$Password = 'ts&SK412',
+    [switch]$InteractivePassword
 )
 
 $ErrorActionPreference = 'Stop'
@@ -64,9 +66,10 @@ function Invoke-TransferCommand {
     if ($code -ne 0) { throw "$Step failed (exit $code). Log: $logFile. Remote staging: $stage" }
 }
 
-# No password is saved or passed on the command line. OpenSSH prompts normally.
+# The owner requested the Evo default password in this script. Askpass supplies
+# it to OpenSSH without putting it on an SSH/SCP command line.
 # Keep host-key verification enabled; accept a new host only after checking it.
-Write-Host "Uploading to $destination (OMAP); OpenSSH may request the password for each connection."
+Write-Host "Uploading to $destination (OMAP)."
 $prepareCommand = "[ -d /opt/hmi/ID5/data/ro ] || { echo 'ERROR: Not hu-omap'; exit 1; }; mount -o remount rw /fs/sda0 && mkdir -p /fs/sda0/var/tmp && [ ! -e $stage ] && mkdir $stage"
 if ($WithTools) { $prepareCommand += " && mkdir $stage/tools" }
 $wrapper = @'
@@ -104,8 +107,39 @@ mount -o remount rw /fs/sda0
 sh ./install.sh "$@"
 '@
 $tempFile = Join-Path ([IO.Path]::GetTempPath()) ('nbt-deploy-' + [Guid]::NewGuid().ToString('N') + '.sh')
+$askpassPath = Join-Path ([IO.Path]::GetTempPath()) ('nbt-askpass-' + [Guid]::NewGuid().ToString('N') + '.exe')
+$askpassSource = @'
+using System;
+public static class NbtEvoAskpass {
+    public static int Main(string[] args) {
+        // Do not answer host-key confirmation or private-key passphrase prompts.
+        if (args.Length != 1 || args[0].IndexOf("password", StringComparison.OrdinalIgnoreCase) < 0)
+            return 1;
+        string password = Environment.GetEnvironmentVariable("NBT_EVO_SSH_PASSWORD");
+        if (String.IsNullOrEmpty(password)) return 1;
+        Console.WriteLine(password);
+        return 0;
+    }
+}
+'@
+$usePassword = -not $InteractivePassword -and $Password -and
+    (-not $IdentityFile -or $PSBoundParameters.ContainsKey('Password'))
+$savedEnvironment = @{}
 $restoreNeeded = $false
 try {
+    if ($usePassword) {
+        Add-Type -TypeDefinition $askpassSource -OutputAssembly $askpassPath -OutputType ConsoleApplication
+        foreach ($name in @('SSH_ASKPASS', 'SSH_ASKPASS_REQUIRE', 'DISPLAY', 'NBT_EVO_SSH_PASSWORD')) {
+            $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        }
+        $env:SSH_ASKPASS = $askpassPath
+        $env:SSH_ASKPASS_REQUIRE = 'force'
+        $env:DISPLAY = 'nbt-evo'
+        $env:NBT_EVO_SSH_PASSWORD = $Password
+        $options += @('-o', 'PreferredAuthentications=password,keyboard-interactive', '-o', 'NumberOfPasswordPrompts=1')
+        Write-Host 'Automatic Evo password authentication enabled.'
+        Write-Host 'If the host key is unknown, verify and accept it in a normal SSH session first.'
+    }
     [IO.File]::WriteAllText($tempFile, ($wrapper.Replace("`r`n", "`n") + "`n"), [Text.Encoding]::ASCII)
     # QNX /dev/shmem cannot contain directories. Stage on disk instead.
     # Arm the Windows-side recovery before the first remote remount attempt.
@@ -135,5 +169,9 @@ try {
         }
     }
     Remove-Item -LiteralPath $tempFile -ErrorAction SilentlyContinue
+    foreach ($name in $savedEnvironment.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name], 'Process')
+    }
+    Remove-Item -LiteralPath $askpassPath -ErrorAction SilentlyContinue
 }
 Write-Host 'DEPLOY OK. Restart Evo manually before starting Android Auto.'

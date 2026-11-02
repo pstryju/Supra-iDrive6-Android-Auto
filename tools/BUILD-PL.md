@@ -65,7 +65,8 @@ Nie sprawdza sum ani nie wycofuje calej instalacji po bledzie pozniejszego pliku
 
 Alternatywne XML sa kopiowane pod wlasnymi nazwami, bez ich aktywowania.
 Pliki home-label.txt (jesli jest w danej rewizji zrodel) i home-icon.png sa
-zasobami skrotu. Instalator je kopiuje, ale nie wlacza funkcji.
+zasobami skrotu. Instalator je kopiuje i automatycznie tworzy
+/opt/aa/home-shortcut.enable przy instalacji i aktualizacji.
 Na develop skrot zachowuje fabryczna grafike i napis Apple CarPlay.
 Instalator nie zmienia plikow fabrycznych widgetow.
 Narzedzia mozna opcjonalnie zainstalowac do /opt/aa/tools:
@@ -86,8 +87,13 @@ Wysylanie i instalacja przez SSH z Windows (bez pendrive):
 .\build\deploy-evo.ps1 -EvoHost 169.254.199.119 -IdentityFile C:\sciezka\id_rsa
 ```
 
-Domyslny cel to root@169.254.199.119:22. Haslo podajesz w monitach OpenSSH;
-skrypt go nie zapisuje. Parametry: -EvoHost, -Port, -User, -IdentityFile,
+Domyslny cel to root@169.254.199.119:22. Skrypt zawiera domyslne haslo Evo
+i podaje je automatycznie przez tymczasowy helper SSH_ASKPASS (bez hasla w
+argumentach SSH/SCP i logu). -InteractivePassword przywraca reczne monity;
+-Password pozwala podac inne haslo. Przy -IdentityFile domyslna automatyka
+hasla jest wylaczona. Pierwsze zaakceptowanie klucza hosta nadal wykonaj
+w zwyklej sesji SSH, po sprawdzeniu fingerprintu.
+Parametry: -EvoHost, -Port, -User, -IdentityFile,
 -PayloadDirectory, -WithTools. Instalator wymaga uprawnien root.
 SSH zachowuje weryfikacje klucza hosta; SCP uzywa trybu legacy (-O).
 QNX na Evo nie obsluguje katalogow w /dev/shmem. Skrypt przelacza /fs/sda0

@@ -18,8 +18,9 @@ continues to work independently.
 .\build\deploy-evo.ps1
 ```
 
-Reboot the head unit after updating the library. The installer preserves
-existing settings. To enable the shortcut on hu-omap, as root:
+Reboot the head unit after updating the library. The installer creates
+`/opt/aa/home-shortcut.enable` automatically on fresh installs and updates.
+No manual activation is needed. For an older installation, enable it as root:
 
 ```sh
 mount -o remount rw /fs/sda0
@@ -27,8 +28,9 @@ echo 1 > /opt/aa/home-shortcut.enable
 mount -o remount ro /fs/sda0
 ```
 
-The existing enable file can be retained across updates. With no enable
-file the integration stays off. Removing it disables the shortcut behavior;
+The existing enable file is retained across updates. With no enable
+file the integration stays off. Removing it disables the shortcut behavior
+until the next installation, which creates it again;
 reboot for a clean HMI lifecycle. `/dev/shmem/nbt-aad-home-probe`, when present,
 puts the integration in read-only comparison mode and suppresses AA actions.
 

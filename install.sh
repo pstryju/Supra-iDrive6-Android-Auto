@@ -95,6 +95,13 @@ if [ "$WITH_TOOLS" = 1 ]; then
 fi
 # Manifest last: publish the new plugin after its files exist.
 install_file "$SOURCE/NbtAad.manifest" "$HMI/NbtAad.manifest" 644
+
+# Enable the native home shortcut on fresh installs and updates.
+if [ ! -e "$APP/home-shortcut.enable" ]; then
+    echo 1 > "$APP/home-shortcut.enable"
+    chmod 644 "$APP/home-shortcut.enable"
+fi
+echo 'Dashboard shortcut enabled (factory Apple CarPlay caption; compatible firmware required).'
 echo 'DONE. Reboot the head unit now (hold power about 30 seconds).'
 echo 'Do not start Android Auto before reboot. Backups: *.old-<PID> beside installed files.'
-echo 'Existing settings are preserved. legacy/ and build metadata are not installed.'
+echo 'Other existing settings are preserved. legacy/ and build metadata are not installed.'
