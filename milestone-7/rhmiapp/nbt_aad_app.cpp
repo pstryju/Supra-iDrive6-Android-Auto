@@ -47,6 +47,7 @@
 #define RTLD_DEFAULT ((void*)-2)   // QNX value
 #endif
 #include <sys/socket.h>
+#include <sys/select.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <pthread.h>
@@ -60,7 +61,7 @@
 #include <sys/slogcodes.h>
 #endif
 
-#define NBT_AAD_APP_VERSION "rhmiapp-35-home-shortcut (" __DATE__ " " __TIME__ ")"
+#define NBT_AAD_APP_VERSION "rhmiapp-37-upstream-home-shortcut (" __DATE__ " " __TIME__ ")"
 
 extern char** environ;
 
@@ -292,6 +293,13 @@ const unsigned    kDriveModeModel   = 44;
 const char* const kDriveModeFlag    = "/var/opt/aa/show-drivemode";
 const char* const kDriveModeManual  = "/opt/aa/show-drivemode";
 const char* const kDriveModeProps[2] = { "driving.mode", "driving.mode35up" };
+// "Turn arrows in cluster/HUD" checkbox: <checkbox action="29" id="72" model="46" textModel="47">, off by default.
+// Flag file read by nbt-aad once a second (kombi_nav): when on, Android Auto's turn-by-turn shows in the J29 cluster
+// and HUD.
+const unsigned    kActKombiNav      = 29;
+const unsigned    kKombiNavModel    = 46;
+const char* const kKombiNavFlag     = "/var/opt/aa/kombi-nav";
+const char* const kKombiNavManual   = "/opt/aa/kombi-nav";
 const long        kUsbLogRecheckS  = 5;   // stick lookup cache: a stick plugged in later is found within 5 s
 
 // PluginApp vtable slots (index from the address point)
@@ -391,10 +399,6 @@ void launchDaemon() {
             envp[ne++] = envbuf[nb++];
         }
         fclose(f);
-    } else {
-        strcpy(envbuf[1], "NBT_AUDIO_BT=1");
-        envp[ne++] = envbuf[1];
-        nb = 2;
     }
     for (char** e = environ; e && *e && ne < (int)(sizeof(envp) / sizeof(envp[0])) - 1; ++e) {
         if (strncmp(*e, "PATH=", 5) == 0) continue;
@@ -685,7 +689,9 @@ bool pidAlive(int pid) {
     return errno == EPERM;                               // exists, just not ours to signal
 }
 
-// Independent of the state file: a running nbt-aad owns UDP 127.0.0.1:52790 (single-instance control port).
+// Independent of the state file: a running nbt-aad answers "ping" on UDP 127.0.0.1:52790.
+// Probing with bind() stole that port when the state file was read in the same instant the daemon
+// rewrote it, so the menu then started a second daemon.
 bool controlPortBusy() {
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) return false;
@@ -694,7 +700,22 @@ bool controlPortBusy() {
     a.sin_family = AF_INET;
     a.sin_port = htons(kDaemonCtlPort);
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    bool busy = bind(fd, (struct sockaddr*)&a, sizeof(a)) != 0 && errno == EADDRINUSE;
+    const char ping[] = "ping";
+    bool busy = false;
+    // Accept replies only from the daemon's endpoint.
+    if (connect(fd, (struct sockaddr*)&a, sizeof(a)) == 0 && send(fd, ping, 4, 0) == 4) {
+        fd_set rf;
+        FD_ZERO(&rf);
+        FD_SET(fd, &rf);
+        struct timeval tv;
+        tv.tv_sec = 0;
+        tv.tv_usec = 200000;
+        if (select(fd + 1, &rf, NULL, NULL, &tv) > 0) {
+            char buf[8];
+            ssize_t n = recv(fd, buf, sizeof(buf), 0);
+            busy = (n == 4 && memcmp(buf, "pong", 4) == 0);
+        }
+    }
     close(fd);
     return busy;
 }
@@ -1250,6 +1271,35 @@ bool onDriveModeToggle(void* /*app*/, const bmw::Parcel& /*args*/) {
     return true;
 }
 
+// ---- Turn arrows in cluster/HUD ------------------------------------------------------------------------------------
+bool g_kombiNavShown = false;
+bool kombiNavOn() { return fileExists(kKombiNavFlag) || fileExists(kKombiNavManual); }
+
+void showKombiNav(bmw::PluginApp* app) {
+    app->updateModel(kKombiNavModel, kombiNavOn());
+    g_kombiNavShown = true;
+}
+
+bool onKombiNavToggle(void* /*app*/, const bmw::Parcel& /*args*/) {
+    bool on = kombiNavOn();
+    if (on) {
+        if (fileExists(kKombiNavFlag) && unlink(kKombiNavFlag) != 0)
+            alog("cluster/HUD arrows: cannot remove %s (errno %d)", kKombiNavFlag, errno);
+        if (fileExists(kKombiNavManual) && unlink(kKombiNavManual) != 0)
+            alog("cluster/HUD arrows: cannot remove %s (errno %d, read-only?): remove it by hand", kKombiNavManual,
+                 errno);
+    } else {
+        mkdir(kAutostartDir, 0755);                      // /var/opt/aa, EEXIST is fine
+        int fd = open(kKombiNavFlag, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0) alog("cluster/HUD arrows: cannot create %s (errno %d)", kKombiNavFlag, errno);
+        else { ssize_t w = write(fd, "1\n", 2); (void)w; close(fd); }
+    }
+    bool now = kombiNavOn();
+    alog("menu: turn arrows in cluster/HUD %s -> %s", on ? "on" : "off", now ? "on" : "off");
+    if (g_runApp) showKombiNav(g_runApp);
+    return true;
+}
+
 bool g_menuIdriveShown = false;
 bool menuIdriveOn() { return fileExists(kMenuIdriveFlag) || fileExists(kMenuIdriveManual); }
 
@@ -1348,6 +1398,7 @@ void statusRun(void* /*self*/) {
     if (!g_usbLogShown) showUsbLog(app);
     if (!g_menuIdriveShown) showMenuIdrive(app);
     if (!g_driveModeShown) showDriveMode(app);
+    if (!g_kombiNavShown) showKombiNav(app);
     if (!g_stopPid) recoverScreenIfUnclean();            // killed / crashed outside Force Stop
     serviceStop();
     serviceAutostart();
@@ -1507,6 +1558,7 @@ bool appOnInit(bmw::PluginApp* self) {
     addAction(self, kActUsbLog, &onUsbLogToggle);
     addAction(self, kActMenuIdrive, &onMenuIdriveToggle);
     addAction(self, kActDriveMode, &onDriveModeToggle);
+    addAction(self, kActKombiNav, &onKombiNavToggle);
     g_initTime = time(NULL);
     {
         bmw::ActionDelegate d;

@@ -84,6 +84,7 @@
 #include "car_config.hpp"
 #include "screen_video.h"
 #include "audio_manager.hpp"
+#include "browser_audio.hpp"
 #include "video_manager.hpp"
 #include "license_text.hpp"
 #include "tcp_server.hpp"
@@ -101,6 +102,9 @@
 #include "spp_rereg.hpp"
 #include "spp_link_policy.hpp"
 #include "spp_direction.hpp"
+#include "neutral_resume.hpp"
+#include "pending_request.hpp"
+#include "kombi_nav.hpp"
 #include <termios.h>
 
 #include <stdio.h>
@@ -132,6 +136,7 @@ static double upSec() {
 }
 static uint32_t upMs() { return (uint32_t)(upSec() * 1000.0); }
 static nbt::AASession g_session;
+static nbt::kombinav::KombiNav g_kombiNav;   // Android Auto turn arrows on the J29 cluster / HUD (opt-in)
 
 // ---- Single instance + control port (NBT_CTL=0 disables, NBT_CTL_PORT overrides 52790) -------------------
 // The iDrive menu entry (plugin/libhmiaad.so) simply starts /opt/aa/nbt-aad every time it is selected. The first
@@ -155,7 +160,8 @@ static int g_ctlFd = -1;
 //   g_inputToPhone - touch / knob events reach the phone only while the overlay is up.
 static volatile sig_atomic_t g_userExit = 0;
 static volatile sig_atomic_t g_carExit = 0;   // minimized by the BACK hold: only the iDrive entry / a new session undoes it
-static volatile sig_atomic_t g_focusFromPhone = 0;   // 1 = phone asked for projection, 2 = phone asked for native
+// Latest desired state, consumed atomically; cleared at session end.
+static nbt::PendingRequest g_focusRequest, g_micRequest;
 static volatile int g_gear = -1;
 static volatile int g_pdc = -1;                    // -1 = unknown (no report yet)
 
@@ -308,9 +314,16 @@ static uint16_t ctlPort() {
 static void* ctlThread(void*) {
     char buf[32];
     while (g_running) {
-        ssize_t n = recv(g_ctlFd, buf, sizeof(buf) - 1, 0);
+        struct sockaddr_in from;
+        socklen_t flen = sizeof(from);
+        ssize_t n = recvfrom(g_ctlFd, buf, sizeof(buf) - 1, 0, (struct sockaddr*)&from, &flen);
         if (n <= 0) { if (n < 0 && errno != EINTR) usleep(200000); continue; }
         buf[n] = 0;
+        if (n == 4 && !memcmp(buf, "ping", 4)) {
+            const char* pong = "pong";
+            sendto(g_ctlFd, pong, 4, 0, (struct sockaddr*)&from, flen);
+            continue;
+        }
         if (!strncmp(buf, "show", 4)) { printf("[Ctl] 'show' from a second launch (iDrive menu): overlay to front.\n"); g_showReq = 1; }
         else if (!strncmp(buf, "gear ", 5)) {
             int g = atoi(buf + 5);
@@ -337,8 +350,7 @@ static void* ctlThread(void*) {
 
 // Returns false when another instance is running (request forwarded, caller exits).
 static bool ctlClaimOrForward() {
-    const char* c = getenv("NBT_CTL");
-    if (c && c[0] == '0') { printf("[Ctl] NBT_CTL=0: single-instance control port off.\n"); return true; }
+    if (nbt::envFlag("NBT_CTL") == 0) { printf("[Ctl] NBT_CTL=0: single-instance control port off.\n"); return true; }
     struct sockaddr_in a;
     memset(&a, 0, sizeof(a));
     a.sin_family = AF_INET;
@@ -386,26 +398,38 @@ static const char* const kUiStateFile = "/dev/shmem/nbt-aad-state";
 // autostart after 3 within 15 min. A clean exit or 10 min of uptime clears it (persistent: survives the reset).
 static const char* const kBootGuardFile = "/var/opt/aa/bootguard";
 static void writeUiState(const char* state, int overlay) {
-    // Written in place: QNX /dev/shmem does not support rename(), so the old tmp + rename never produced the file
-    // (the plugin then saw no daemon: Force Stop did nothing, Restart and Start launched a second instance). The
-    // plugin treats a short / partial read as "no state" for one 1 s poll.
-    char buf[64];
-    int n = snprintf(buf, sizeof(buf), "%s %d %d\n", state, (int)getpid(), overlay);
-    int fd = open(kUiStateFile, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    // One fixed record, written over the previous bytes before the file is shortened. QNX /dev/shmem
+    // has no rename(), and opening with O_TRUNC left a moment where the plugin read nothing and then
+    // tried to bind the control port itself.
+    // "%-11.11s %10d %d\n" is 25 bytes for a one-digit overlay (0 shown, 1 on screen, 2 BACK held, 3 menu key).
+    // fscanf("%23s %d %d") still matches.
+    char rec[32];
+    int n = snprintf(rec, sizeof(rec), "%-11.11s %10d %d\n", state ? state : "idle", (int)getpid(), overlay);
+    if (n < 0 || (size_t)n >= sizeof(rec)) return;
+    int fd = open(kUiStateFile, O_WRONLY | O_CREAT, 0666);
     static bool s_warned = false;
     if (fd < 0) {
         if (!s_warned) { printf("[UiState] cannot write %s: %s\n", kUiStateFile, strerror(errno)); s_warned = true; }
         return;
     }
     fchmod(fd, 0666);   // readable by HmiMain3D whatever our umask is
-    ssize_t w = write(fd, buf, (size_t)n);
-    if (w != n && !s_warned) { printf("[UiState] short write to %s\n", kUiStateFile); s_warned = true; }
+    if (lseek(fd, 0, SEEK_SET) == (off_t)-1 && !s_warned) {
+        printf("[UiState] seek failed on %s\n", kUiStateFile);
+        s_warned = true;
+    }
+    ssize_t w = write(fd, rec, (size_t)n);
+    if (w == n) ftruncate(fd, n);   // drop a longer old record only after the new line is in place
+    else if (!s_warned) { printf("[UiState] short write to %s\n", kUiStateFile); s_warned = true; }
     close(fd);
 }
 static volatile bool g_sessionActive = false;   // AA session running (set by connect/end callbacks)
 static nbt::VideoManager* g_video = NULL;       // for the session callbacks (valid between init and teardown)
 static nbt::AudioManager* g_audio = NULL;       // same lifetime rule as g_video
-// Bluetooth audio mode (default; NBT_AUDIO_BT=0 turns it off): AA audio stays on the phone's Bluetooth A2DP link; we only select the car's BT source.
+// NBT_AUDIO_MODE=browser: AA media + guidance + system audio mixed in the daemon and played through the car's browser
+// audio source (browser_audio.hpp). Same lifetime rule as g_video.
+static nbt::BrowserAudio* g_browser = NULL;
+static bool g_a2iAudio = false;                 // NBT_AUDIO_MODE=a2i (or NBT_AUDIO_BT=0): the staged AudioManager
+// Bluetooth audio mode (NBT_AUDIO_MODE=bt or NBT_AUDIO_BT=1; browser is the default since v1.8.61): AA audio stays on the phone's Bluetooth A2DP link; we only select the car's BT source.
 static bool g_btAudio = false;
 static nbt::AudioRoute g_btRoute;
 static uint32_t g_btSrc = 0x3a;                 // eSRC_A2DP (audioconn -l: ConnId 0xc7 AuxInBTAudio)
@@ -773,7 +797,7 @@ static int ifaceHasIpv4(const char* ifn) {
 // that the phone takes the Wi-Fi details over Bluetooth but never connects, until Force Stop + Start, i.e. until
 // a new process runs 'pfctl -d' and opens a new listening socket. Redo both here.
 static void recoverWifiPath(const char* why) {
-    if (!getenv("NBT_KEEP_PF")) {
+    if (nbt::envFlag("NBT_KEEP_PF") != 1) {
         int rc = system("pfctl -d");
         printf("[Wireless] %s: 'pfctl -d' returned %d (%s)\n", why, rc,
                rc == 0 ? "the packet filter was ON again and is now off" : "packet filter already off");
@@ -981,6 +1005,9 @@ static void* wirelessThread(void*) {
             g_btLink = 0;
             close(fd);
             ++s_fails;
+            // The phone closed a link that was already open without accepting the Wi-Fi start.
+            // Drop and re-add the Android Auto Bluetooth service so the next try is a fresh registration.
+            if (g_btMgr) g_btMgr->requestSppBounce();
             sleep(2);
         }
     }
@@ -997,10 +1024,9 @@ static void signalHandler(int sig) {
 // (A2I /output_mono_AirPlayUL, 16 kHz mono, the CarPlay Siri path) and the session streams it back. In
 // Bluetooth-audio mode the A2I playback pipeline stays closed, so the capture runs standalone. NBT_MIC=0 or
 // /opt/aa/mic.disable keeps the mic closed (the open request is still answered).
-static volatile sig_atomic_t g_micReq = 0;   // 1 = phone opened the mic, 2 = closed
 static void onMicRequest(bool open, void* user) {
     (void)user;
-    g_micReq = open ? 1 : 2;
+    g_micRequest.post(open ? 1 : 2);
 }
 
 // Level meter (once per ~1 s of audio) and optional raw dump, to tell real speech from a silent / unrouted uplink:
@@ -1052,14 +1078,11 @@ static void onMicData(const uint8_t* pcm_data, size_t size, void* user_data) {
 // Default ON since v1.7.7 (car-verified nbt-aad-22-2-2: with it the Assistant's reply is heard).
 // NBT_BT_REFOCUS=0 / off / no / false disables.
 static bool btRefocus() {
-    const char* e = getenv("NBT_BT_REFOCUS");
-    if (!e || !*e) return true;
-    return !(strcmp(e, "0") == 0 || strcmp(e, "off") == 0 || strcmp(e, "no") == 0 || strcmp(e, "false") == 0);
+    return nbt::envFlag("NBT_BT_REFOCUS") != 0;   // unset stays on
 }
 
 static bool micEnabled() {
-    const char* e = getenv("NBT_MIC");
-    if (e && (e[0] == '0' || !strcmp(e, "off") || !strcmp(e, "no"))) return false;
+    if (nbt::envFlag("NBT_MIC") == 0) return false;
     return access("/opt/aa/mic.disable", F_OK) != 0;
 }
 
@@ -1101,15 +1124,16 @@ static void onCodecConfig(const uint8_t* config_data, size_t config_len, void* u
 }
 
 static void onAudioFrame(uint8_t channel, const uint8_t* pcm, size_t pcm_len, uint64_t pts, void* user_data) {
-    (void)pts;
     (void)user_data;
-    if (g_audio) g_audio->onAaAudio(channel, pcm, pcm_len);
+    if (g_browser) g_browser->onAaAudio(channel, pcm, pcm_len, pts);
+    else if (g_audio) g_audio->onAaAudio(channel, pcm, pcm_len);
     else if (channel == 8) speechFrame(pcm, pcm_len);
 }
 
 static void onAudioState(uint8_t channel, bool started, void* user_data) {
     (void)user_data;
-    if (g_audio) g_audio->onAaStreamState(channel, started);
+    if (g_browser) g_browser->onAaStreamState(channel, started);
+    else if (g_audio) g_audio->onAaStreamState(channel, started);
     else if (channel == 8) speechState(started);
 }
 
@@ -1117,6 +1141,8 @@ static double g_sessionStartS = 0;   // upSec() of the last onClientConnected
 static int g_shortSessions = 0;      // sessions in a row that ended within kShortSessionS of connecting
 static const double kShortSessionS = 15.0;
 static void onSessionEnded(void* user_data) {
+    g_focusRequest.clear();
+    g_micRequest.clear();
     g_sessionActive = false;
     nbt::TcpServer* server = reinterpret_cast<nbt::TcpServer*>(user_data);
     double now = upSec(), dur = g_sessionStartS > 0 ? now - g_sessionStartS : -1;
@@ -1133,6 +1159,8 @@ static void onSessionEnded(void* user_data) {
     // cached SPS/PPS. The overlay itself is handled by the main loop.
     if (g_video) g_video->endSession();
     if (g_audio) g_audio->onSessionEnded();
+    if (g_browser) g_browser->onSessionEnded();   // mixer stopped, browser audio source released
+    g_kombiNav.onSessionEnded();   // the worker clears a cluster/HUD arrow
     // Drop the Bluetooth-source request (and its retries) this session queued, so a phone that keeps reconnecting
     // cannot stack audioconn processes until the head unit runs out of memory and resets (tester log 2026-10-29).
     g_btRoute.cancelPending();
@@ -1226,7 +1254,7 @@ static void onTouchEvent(const nbt::TouchEventOut& ev, void* user) {
 static void onVideoFocusRequest(bool projected, uint32_t reason, void* user) {
     (void)user;
     printf("[Focus] phone requests %s (reason %u)\n", projected ? "PROJECTION" : "NATIVE UI (exit to iDrive)", reason);
-    g_focusFromPhone = projected ? 1 : 2;
+    g_focusRequest.post(projected ? 1 : 2);
 }
 
 // iDrive knob / tilt / hard keys (default on, NBT_KNOB=0 disables) -> phone (MOST DSI connection thread).
@@ -1325,7 +1353,7 @@ static void onKnobEvent(const nbt::CcsEvent& ev, void* user) {
     }
 }
 
-#define NBT_AAD_BUILD "v1.8.49-sppdir"
+#define NBT_AAD_BUILD "v1.8.61-develop"
 
 // ---- log destination ------------------------------------------------------------------------------------------
 // Default: no log file and nothing kept in RAM (the iDrive app sends our stdout to /dev/null; from a shell it stays on
@@ -1413,8 +1441,8 @@ int main(int argc, char* argv[]) {
 
     // Drop the packet filter so the phone can reach the stock AA port (5277) on uap0.
     // Set NBT_KEEP_PF=1 to leave the firewall alone.
-    if (getenv("NBT_KEEP_PF")) {
-        printf("[Main] NBT_KEEP_PF set: leaving packet filter untouched.\n");
+    if (nbt::envFlag("NBT_KEEP_PF") == 1) {
+        printf("[Main] NBT_KEEP_PF=1: leaving packet filter untouched.\n");
     } else {
         int rc = system("pfctl -d");
         printf("[Main] 'pfctl -d' (disable packet filter) returned %d\n", rc);
@@ -1451,8 +1479,19 @@ int main(int argc, char* argv[]) {
 
     // 2. Initialize Audio Pipeline (A2I Media + Nav + Echo-Cancelled Mic)
     nbt::AudioManager audio;
-    g_btAudio = nbt::btAudioEnabled();
-    if (g_btAudio) {
+    nbt::BrowserAudio browser;
+    const nbt::AudioMode audio_mode = nbt::audioMode();
+    printf("[Main] audio mode: %s (NBT_AUDIO_MODE=bt|browser|a2i)\n", nbt::audioModeName(audio_mode));
+    g_btAudio = (audio_mode == nbt::AUDIO_MODE_BT);
+    g_a2iAudio = (audio_mode == nbt::AUDIO_MODE_A2I);
+    if (audio_mode == nbt::AUDIO_MODE_BROWSER) {
+        // Media sink (ch 9) and GUIDANCE sink (ch 8) stay in the ServiceDiscovery and a SYSTEM_AUDIO sink (ch 16) is
+        // added, so the phone sends all three streams here instead of to A2DP. The A2I pipeline is not opened; the
+        // mic runs standalone like in Bluetooth mode.
+        if (!browser.init()) printf("[Browser] WARNING: the libasound shim is missing: AA audio will be silent\n");
+        g_browser = &browser;
+        g_audio = NULL;
+    } else if (g_btAudio) {
         g_btSrc = (uint32_t)nbt::envHex("NBT_BT_SRC", 0x3a);
         g_btSink = (uint32_t)nbt::envHex("NBT_BT_SINK", 0x1);
         printf("[BtAudio] NBT_AUDIO_BT on: AA media sink left out of the ServiceDiscovery (NBT_SDR_DROP=%s),\n"
@@ -1484,7 +1523,7 @@ int main(int argc, char* argv[]) {
 
     // Start all subsystems
     video.start();
-    if (!g_btAudio) audio.start();
+    if (g_a2iAudio) audio.start();
 
     // 4. Start Wireless TCP Server on the stock Android Auto port 5277 (override: NBT_AA_PORT)
     {
@@ -1500,12 +1539,15 @@ int main(int argc, char* argv[]) {
     g_session.setAudioStateCallback(&onAudioState, NULL);
     g_session.setVideoFocusCallback(&onVideoFocusRequest, NULL);
     g_session.setMicRequestCallback(&onMicRequest, NULL);
+    g_session.setNavStatusCallback(&nbt::kombinav::KombiNav::navStatusCallback, &g_kombiNav);
 
     if (!tcp_server.start()) {
         printf("[Main] Fatal: Failed to start TCP server on port %u\n", (unsigned)g_aaPort);
         return 1;
     }
     g_tcp = &tcp_server;
+    g_kombiNav.start();            // idle until "Turn arrows in cluster/HUD" (or NBT_KOMBI_NAV=1) is on
+    nbt::g_fatal_hook = &nbt::kombinav::KombiNav::onFatalSignal;
 
     // 5. Initialize Bluetooth SDP Subsystem (Advertise Wireless AA UUID)
     nbt::BluetoothManager bluetooth;
@@ -1514,8 +1556,7 @@ int main(int argc, char* argv[]) {
         if (bluetooth.registerAndroidAutoSdp()) g_btMgr = &bluetooth;
     }
 
-    const char* tfwd = getenv("NBT_TOUCH_FWD");
-    if (!(tfwd && tfwd[0] == '0') && !getenv("NBT_TOUCH_PROBE")) {   // default: forward touches to the phone
+    if (nbt::envFlag("NBT_TOUCH_FWD") != 0 && !getenv("NBT_TOUCH_PROBE")) {   // default: forward touches to the phone
         const char* tp = getenv("NBT_TOUCH_PORT");
         uint16_t port = (tp && *tp) ? (uint16_t)atoi(tp) : 30567;
         if (!nbt::startTouchForward(port, &onTouchEvent, &g_session))
@@ -1553,20 +1594,27 @@ int main(int argc, char* argv[]) {
     // NBT_HIDE_IDLE=1 gives iDrive back while no phone is connected (hide/show cycle is UNTESTED).
     // Give iDrive the screen while no phone session is up (default since v1.6.5: a dropped link must not leave the
     // last frame on screen). NBT_HIDE_IDLE=0 keeps the overlay up for the whole daemon run (old behaviour).
-    const char* hi = getenv("NBT_HIDE_IDLE");
-    const bool hide_idle = !(hi && hi[0] == '0');
-    const char* ga = getenv("NBT_GEAR_ACTION");
-    const bool gear_action = !(ga && ga[0] == '0');                    // default on; NBT_GEAR_ACTION=0 ignores the gear
+    const bool hide_idle = nbt::envFlag("NBT_HIDE_IDLE") != 0;        // default on; NBT_HIDE_IDLE=0 keeps the overlay up
+    const bool gear_action = nbt::envFlag("NBT_GEAR_ACTION") != 0;    // default on; NBT_GEAR_ACTION=0 ignores the gear
     const int gear_reverse = (int)nbt::envHex("NBT_GEAR_REVERSE", 2);   // CDS driving.gear value for R (verify in the log)
-    const char* rf = getenv("NBT_REVERSE_FOCUS");
-    const bool reverse_focus = (rf && rf[0] == '1');                   // also tell the phone it lost the screen in R
+    const bool reverse_focus = nbt::envFlag("NBT_REVERSE_FOCUS") == 1; // also tell the phone it lost the screen in R
     readGearFile();
     readPdcFile();
     readDayNightFile();
-    const char* pa = getenv("NBT_PDC_ACTION");
-    const bool pdc_action = !(pa && pa[0] == '0');                     // default on; NBT_PDC_ACTION=0 ignores park assist
+    const bool pdc_action = nbt::envFlag("NBT_PDC_ACTION") != 0;       // default on; NBT_PDC_ACTION=0 ignores park assist
     bool was_park = false;
     bool park_dismissed = false;   // iDrive Android Auto entry chosen while park assist is active: AA until it ends
+    // Manual gearbox (feature request 2026-10-31): reverse -> neutral + handbrake leaves park assist (and with it
+    // iDrive's parking view) up, since only P or driving off ends it. NBT_NEUTRAL_RESUME_S=<s> (default 5, 0 = off)
+    // brings Android Auto back after that many seconds in neutral straight after reverse, as if the driver had picked
+    // the iDrive Android Auto entry. NBT_GEAR_NEUTRAL: gear code for N (default 1). Not car-verified.
+    const uint32_t neutral_resume_ms = (uint32_t)nbt::envHex("NBT_NEUTRAL_RESUME_S", 5) * 1000u;
+    const int gear_neutral = (int)nbt::envHex("NBT_GEAR_NEUTRAL", 1);
+    nbt::NeutralResume neutral_resume;
+    bool neutral_wait_logged = false;
+    if (neutral_resume_ms)
+        printf("[Gear] manual gearbox: Android Auto comes back %u s after reverse -> neutral (gear %d) "
+               "(NBT_NEUTRAL_RESUME_S, 0 = off)\n", neutral_resume_ms / 1000u, gear_neutral);
     printf("[Main] Screen ownership: reverse gear value %d (%s), exit-to-iDrive via the phone's car icon, "
            "back via the iDrive Android Auto entry.\n", gear_reverse, gear_action ? "on" : "off (NBT_GEAR_ACTION=0)");
     bool overlay_on = false;              // video.init() leaves the window hidden
@@ -1625,14 +1673,16 @@ int main(int argc, char* argv[]) {
         // while the phone has the mic closed the session simply drops the PCM. Opening/closing the endpoint per
         // Assistant request preceded a full head-unit reset on the car (2026-10-24, 2nd open of the session), and
         // the known-stable M2 build kept its A2I endpoints open for the whole run.
-        int mr = g_micReq;
-        if (mr) g_micReq = 0;
+        const int mr = g_micRequest.take();
+        const bool mic_ev = mr != 0;
         // Scenario first: the AudioMatrix routes the processed car mic into the AirPlay uplink our capture reads.
         if (mr == 1 && mic_on && act) voice.activate("phone opened the mic");
         else if (mr == 2) voice.deactivate("phone closed the mic");
         // Default on (NBT_BT_REFOCUS=0 disables): the Assistant pauses the music before it listens, so its reply restarts a
         // suspended A2DP stream. Re-request the car's BT audio source when the phone closes the mic, in case the
         // car does not pick the restarted stream up on its own.
+        // Browser mode: the voice scenario may have moved the car off the browser source; ask for it again.
+        if (mr == 2 && act && g_browser) g_browser->refocus("mic closed");
         if (mr == 2 && act && g_btAudio && btRefocus()) {
             char d[64];
             btDescribe(d, sizeof(d));
@@ -1651,7 +1701,7 @@ int main(int argc, char* argv[]) {
             bool ok = g_audio ? g_audio->startMic() : micStart(mic);
             printf("[Mic] phone opened the mic: capture %s (kept open until the session ends)\n", ok ? "started" : "FAILED");
             mic_live = ok;
-        } else if (mr) {
+        } else if (mic_ev) {
             printf("[Mic] phone %s the mic (capture %s)\n", mr == 1 ? "opened" : "closed", mic_live ? "running" : "not running");
         }
         if (mic_live && !act) {
@@ -1671,13 +1721,11 @@ int main(int argc, char* argv[]) {
             g_backState = 2;
             g_userExit = 1;
             g_carExit = 1;
-            const char* bf = getenv("NBT_BACK_HOLD_FOCUS");
-            if (act && bf && bf[0] == '1') g_session.postVideoFocus(false);
+            if (act && nbt::envFlag("NBT_BACK_HOLD_FOCUS") == 1) g_session.postVideoFocus(false);
             printf("[Focus] BACK held %u ms: minimizing Android Auto, iDrive gets the screen\n", backHoldMs());
         }
-        int ff = g_focusFromPhone;
-        if (ff) {
-            g_focusFromPhone = 0;
+        const int ff = g_focusRequest.take();
+        if (ff != 0) {
             if (ff == 1 && g_carExit) {
                 printf("[Focus] phone asked for the screen while minimized by BACK hold: ignored (use the iDrive entry)\n");
             } else {
@@ -1707,6 +1755,27 @@ int main(int argc, char* argv[]) {
             was_reverse = reverse;
         }
         bool park_raw = pdc_action && pdcActive(g_pdc);
+        bool neutral_due = neutral_resume.update(gear_action ? (int)g_gear : -1, gear_reverse, gear_neutral, upMs(),
+                                                 neutral_resume_ms);
+        if (neutral_resume.waiting() && !neutral_wait_logged) {
+            neutral_wait_logged = true;
+            printf("[Gear] [%9.3f] reverse -> neutral: Android Auto back in %u s if it stays in neutral\n", upSec(),
+                   neutral_resume_ms / 1000u);
+        } else if (!neutral_resume.waiting()) {
+            neutral_wait_logged = false;
+        }
+        if (neutral_due) {
+            if (g_userExit) {
+                printf("[Gear] [%9.3f] %u s in neutral after reverse: Android Auto stays minimized (driver exited it)\n",
+                       upSec(), neutral_resume_ms / 1000u);
+            } else {
+                printf("[Gear] [%9.3f] %u s in neutral after reverse: back to Android Auto%s\n", upSec(),
+                       neutral_resume_ms / 1000u, park_raw ? " over the park-assist view" : "");
+                if (park_raw) park_dismissed = true;     // like the iDrive entry during park assist: AA until it ends
+                force_show = true;                       // re-assert even if we think it is up (HMI may have raised the camera)
+                if (act && !overlay_on) g_session.postVideoFocus(true);   // phone resumes projecting if it paused
+            }
+        }
         if (!park_raw) park_dismissed = false;
         bool park = park_raw && !park_dismissed;
         if (park != was_park) {
@@ -1805,13 +1874,17 @@ int main(int argc, char* argv[]) {
     printf("[Main] [+%.2f s] overlay hidden\n", upSec() - t0);
     if (mic_live) { if (g_audio) g_audio->stopMic(); else mic.stop(); }
     voice.deactivate("shutdown");   // never leave the car mic scenario active behind us
+    g_kombiNav.stop();              // clears a cluster/HUD arrow (one quick attempt)
+    printf("[Main] [+%.2f s] cluster/HUD arrows stopped\n", upSec() - t0);
     tcp_server.stop();         // no more onClientConnected -> no session can start behind our back
     printf("[Main] [+%.2f s] listener stopped\n", upSec() - t0);
     g_session.stop();
     printf("[Main] [+%.2f s] session stopped\n", upSec() - t0);
     g_video = NULL;
     g_audio = NULL;
-    if (!g_btAudio) audio.stop();
+    g_browser = NULL;
+    if (g_a2iAudio) audio.stop();
+    browser.stop();
     if (g_speechReady && g_speech) g_speech->stop();
     video.stop();
     printf("[Main] [+%.2f s] video stopped\n", upSec() - t0);

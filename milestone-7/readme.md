@@ -9,7 +9,7 @@ and several BMWs. A daemon on the head unit (`/opt/aa/nbt-aad`) speaks the Andro
 iDrive app (`NbtAad`) adds an **Android Auto** entry to the Media/Radio menu. You don't need a dongle, a phone-side
 companion app, developer mode, or "Start head unit server". iDrive's own binaries are not patched or hooked.
 
-**Version:** daemon `v1.8.47-gesture3`, iDrive app `rhmiapp-22` (Fork F, the main tree).
+**Version:** daemon `v1.8.47-gesture3`, iDrive app `rhmiapp-22` (Fork F, the main tree), plus the fixes in [FIXES.md](FIXES.md). This folder is milestone-7.
 
 > **v1.8.42-stability / rhmiapp-20 (not car-verified):** after a tester's head unit reset 5 times in a row
 > (phone ending every session right after setup, `audioconn` requests piling up until memory ran out; fixed in
@@ -153,6 +153,8 @@ companion app, developer mode, or "Start head unit server". iDrive's own binarie
 
 ## Contents
 
+Fixes in this folder: [FIXES.md](FIXES.md).
+
 1. [Features](#features)
 2. [Requirements](#requirements)
 3. [Install](#install)
@@ -201,6 +203,12 @@ no settings file.
 | No black screen over iDrive while the daemon starts (overlay stays hidden until a phone session) | v1.8.5, not yet car-verified |
 | Native CarPlay keeps its own picture size after Android Auto (surface 1280 regions handed back on hide) | v1.8.6, not yet car-verified |
 | Menu: **Start automatically** checkbox (called "Start with the car" before rhmiapp-19), **About** page | rhmiapp-7, not yet car-verified |
+
+Off by default (opt-in):
+
+| Feature | Status |
+|---|---|
+| Android Auto turn-by-turn in the **instrument cluster and windscreen HUD** (J29 Supra), with no iDrive route: menu checkbox **Turn arrows in cluster/HUD** ([details](#turn-arrows-in-the-cluster-and-hud-j29)), with the **lane row** | Car-verified from the daemon on a J29 (cluster + HUD, 2026-11-01): arrows, distance, reroutes, the clears, the iDrive-route step-aside and the menu checkbox; the lane row car-verified from a test client with the same frames (2026-11-01) |
 
 Not done yet:
 - iDrive still reacts to touches while Android Auto is on screen.
@@ -309,6 +317,7 @@ Bluetooth reconnect.
 | Save logs to USB (checkbox) | Off by default: no log files, nothing kept in RAM. When ticked, the daemon and the iDrive app append to `nbt-aad.log` / `nbt-aad-app.log` on the first writable USB stick (`/mnt/umass*`). A stick plugged in later is picked up within 5 s; a file over 64 MB is renamed to `*.old.log`. Stored as `/var/opt/aa/usblog` (a hand-made `/opt/aa/usblog` also counts). `NBT_LOG_FILE` still forces a daemon log file |
 | MENU key opens iDrive (checkbox) | Off by default: MENU opens Android Auto's menu (phone home screen) and iDrive stays on the blank state. When ticked, MENU minimizes Android Auto and opens the iDrive main menu, like native CarPlay, and is not sent to the phone. Stored as `/var/opt/aa/menu-idrive` (a hand-made `/opt/aa/menu-idrive` also counts); read on every MENU press |
 | Show driving mode changes (checkbox) | Off by default. When ticked, changing the driving mode (Sport, Comfort, ECO PRO, ...) makes Android Auto step aside like in reverse so iDrive's own driving-mode display is visible, then Android Auto comes back by itself after `NBT_DRIVEMODE_SHOW_MS` (default 3500 ms). The iDrive app reads CDS `driving.mode` / `driving.mode35up` and logs every value (`CDS driving.mode = '{"mode":n}'`). Stored as `/var/opt/aa/show-drivemode`, read on every change. Car-tested on a Supra (`driving.mode35up` 3 / 4). v1.8.45 / rhmiapp-22 (car-verified, Supra): the app also sends the previous mode, so the first change after the daemon starts is no longer taken as its baseline; the daemon reacts at once instead of on its next 250 ms tick; the LayerManager switch runs in one shell. iDrive is visible 0.3-0.5 s after the CDS value (`... HIDDEN (Z-Order: -1000, N ms)`: 262-468 ms). That was quick enough to show iDrive's blank Android Auto page before its popup, so v1.8.46 waits `NBT_DRIVEMODE_DELAY_MS` (default 400 ms; `0` = at once) after the change; a further change while iDrive has the screen only extends it |
+| Turn arrows in cluster/HUD (checkbox) | Off by default. When ticked, Google Maps' (or another Android Auto nav app's) next turn, its distance and the road name show in the J29's instrument cluster and windscreen HUD, as with an iDrive route. See [Turn arrows in the cluster and HUD](#turn-arrows-in-the-cluster-and-hud-j29). Stored as `/var/opt/aa/kombi-nav` (a hand-made `/opt/aa/kombi-nav` also counts); the daemon checks it once a second, so unticking clears the arrow at once |
 | Start automatically (checkbox; "Start with the car" before rhmiapp-19) | When ticked, the iDrive app starts the daemon 15 s after the head unit boots (not on every ignition-on: the head unit stays up ~10 min after ignition off, and the daemon keeps running), so a phone that connects on its own gets Android Auto without opening this menu. Stored as `/var/opt/aa/autostart` on the car's persistence partition, which is writable at runtime (`/opt/aa` usually isn't); a hand-made `/opt/aa/autostart` also counts (needs the status polling, i.e. no `status.disable`) |
 | About | One wrapping text block (a Richtext list, like BMW's own ActiveSeating intro text, English only): "NBT-AAD: native wireless Android Auto", "Developed by nanaisu", the GitHub address, and the free-of-charge notice |
 
@@ -322,6 +331,7 @@ underneath the overlay, so this stops a stray press from killing the session.
 | Phone's car / "exit" icon | iDrive gets the screen; the session keeps running in the background |
 | Media/Radio -> Android Auto -> Start (while running) | Android Auto comes back |
 | Reverse gear | Camera shows; Android Auto returns when you leave reverse (unless you had exited it) |
+| Manual gearbox: reverse, then neutral + handbrake | Android Auto returns after 5 s in neutral (`NBT_NEUTRAL_RESUME_S`, `0` = off) (park assist would otherwise keep iDrive's parking view up) |
 | BACK (short press) | Back in Android Auto |
 | BACK held 2.5 s | Minimizes Android Auto like the exit icon (`NBT_BACK_HOLD_MS`) |
 | Phone out of range / Wi-Fi drops | After 2 s without data iDrive gets the screen back |
@@ -339,6 +349,25 @@ underneath the overlay, so this stops a stray press from killing the session.
 | MEDIA | Media |
 | NAV, MAP | Navigation |
 | OPTION | Nothing (`NBT_KEY_OPTIONS`) |
+
+### Turn arrows in the cluster and HUD (J29)
+
+With **Turn arrows in cluster/HUD** ticked, the daemon turns Android Auto's navigation status (channel 10: next
+maneuver, distance, road) into the KOMBI's own route-guidance graph and sends it from the head unit straight to the
+cluster, so the arrow, distance and street show in the cluster and the windscreen HUD without an iDrive route.
+
+| | |
+|---|---|
+| Cars | J29 Supra (the KOMBI's guidance service, SOME/IP `0xB006` at `160.48.199.96:30502`). On any other car the KOMBI refuses the first frame or isn't there, and the feature turns itself off for the session (log: `[KombiNav] the KOMBI rejected a frame ...` / `no KOMBI at ...`) |
+| When the arrow shows | While the phone guides, once the next maneuver is within 1 mile (`NBT_KOMBI_NAV_APPROACH_MI`, `0` = at once), like a production nav HUD. Distance in the phone's units: `0.5 mi` / `450 ft`, `1.4 km` / `250 m`, or yd |
+| When it clears | Guidance off for 8 s (rerouting keeps it), the phone disconnects, the box is unticked, the daemon stops (Force Stop, Restart), or the daemon crashes (cleared from the crash handler). A daemon killed with SIGKILL leaves `/dev/shmem/nbt-aad-kombi-nav.shown`; the next start sends the clear first |
+| iDrive navigation | Wins: when an iDrive route starts (seen in the system log, `sloginfo -w`), the daemon stops writing without clearing, and takes over again at the next Android Auto route. Without `sloginfo` the log says so; then don't start an iDrive route while Android Auto guides |
+| Safety | Only route-guidance model updates are sent (never create / dispose), one connection, our own SOME/IP client id; a frame the KOMBI rejects stops the feature until the next session |
+| Lane guidance | When the phone sends lanes for the next turn (Google Maps does, near the junction), the cluster and the HUD show the lane row with the lanes to take marked. Car-verified on a J29 (cluster + HUD) with left, right, straight and slight-left lanes, from a test client sending the same frames byte for byte, and from the daemon itself on a drive with Google Maps. Lanes the daemon can't map (an unknown shape, more than 8 lanes) show no lane row rather than a wrong one. `NBT_KOMBI_NAV_LANES=0` turns lanes off (arrows as without lanes) |
+| Updates | A new maneuver or a lane change on the same route is updated in place (a few frames); the full guidance graph is sent only for the first maneuver, after a reroute or a clear, and as a fallback if the KOMBI rejects an update |
+| Turning it off | Untick the box (the arrow clears within a second) or `NBT_KOMBI_NAV=0` in `nbt-aad.env` |
+
+Not covered: the "then" preview, the cluster's small map, road shields / route-number icons.
 
 ### Tips
 
@@ -379,8 +408,8 @@ On/off settings accept `1`/`0`; most also accept `on`/`off`, `yes`/`no` and `tru
 | Setting | Turn off with | What it does |
 |---|---|---|
 | `NBT_WIRELESS` | `0` | HU-hosted wireless. Off = old mode where the daemon scans for a phone running "Start head unit server" |
-| `NBT_AUDIO_BT` | `0` | Media over Bluetooth A2DP. Off = experimental A2I pipeline (see below) |
-| `NBT_GUIDANCE_BT` | `0` | Nav prompts mixed into the Bluetooth audio (sink declared as system audio) |
+| `NBT_AUDIO_BT` | `0` | Only read when `NBT_AUDIO_MODE` is unset. Since v1.8.61 the default is browser audio (see `NBT_AUDIO_MODE`); `1` = media over Bluetooth A2DP, `0` = experimental A2I pipeline (see below) |
+| `NBT_GUIDANCE_BT` | `0` | Bluetooth mode only: nav prompts mixed into the Bluetooth audio (sink declared as system audio) |
 | `NBT_VOICE_SCENARIO` | `0` | Car mic routed to the Assistant via the `Carplay_Siri_1mic` speech scenario. Without it the Assistant hears silence |
 | `NBT_BT_REFOCUS` | `0` | Request the car's Bluetooth source again after the Assistant closes the mic, so the reply is heard |
 | `NBT_MIC` | `0` | Car microphone (also `/opt/aa/mic.disable`) |
@@ -413,6 +442,10 @@ Leave these unset unless you are testing.
 | `NBT_BT_PLAY` | **Experiment, off.** `1` = once the car grants the Bluetooth source, wait `NBT_BT_PLAY_DELAY` ms (1500) and send SourceActivity PLAY to it (`AuxInBTAudio.DMMAudioSource` request 2), like picking Bluetooth audio in iDrive; `2` = also AVRCP START (`BlueMedia.SGMedia`). Log: `[BtPlay] ...`. Not car-verified |
 | `NBT_BT_CONN` | ConnId of the car's Bluetooth source, requested through the ConnectionMaster (`audioconn -b <id>`, the iDrive HMI's call). Default `0xc7` (`audioconn -l`: `eSRC_A2DP ... AuxInBTAudio srcNr: 0x1`), car-verified on a MINI F60 since v1.8.38; `0` = the old focus form `-b 0x3a 0x1` (`NBT_BT_SRC` / `NBT_BT_SINK`) |
 | `NBT_SDR_DROP` | AA channels left out of service discovery (default `9` in Bluetooth mode) |
+| `NBT_AUDIO_MODE` | `browser` (default since v1.8.61, car-verified), `bt` or `a2i`. `browser`: Android Auto sound comes over the Android Auto connection instead of Bluetooth and plays through the car's browser audio source (see [Browser audio mode](#browser-audio-mode)). `bt`: media, prompts and Assistant stay on Bluetooth A2DP. Unset follows `NBT_AUDIO_BT` if that is set (`1` = `bt`, `0` = `a2i`) |
+| `NBT_BROWSER_CONN`, `NBT_BROWSER_IDLE_S`, `NBT_BROWSER_PROMPT_IDLE_MS`, `NBT_BROWSER_REFOCUS`, `NBT_BROWSER_PCM`, `NBT_BROWSER_RATE`, `NBT_BROWSER_FRAG`, `NBT_BROWSER_FRAGS`, `NBT_BROWSER_ASOUND` | Browser mode: connection id (default `0xb8`, `0` = don't route), release the source after N s without sound once AA media has played (default `10`, `0` = keep it until the session ends), release it N ms after a prompt or system sound when no AA media is playing (default `1000`, `0` = use the 10 s rule), ask for it again when the mic closes (default on), `card:device` instead of the preferred device, device rate (default `48000`; this car's browser device takes 22050..44100, so 44100 is used), fragment size in bytes (default `4096`, rounded down to a power of two: A2I refuses any other size), fragment count (default `5`; if the device refuses, the daemon tries twice the count, then 8 fragments of twice the size), shim path (default `/opt/mm/lib/libasound/libasound.so`) |
+| `NBT_DUCK_DB`, `NBT_DUCK_ATTACK_MS`, `NBT_DUCK_HOLD_MS`, `NBT_DUCK_RELEASE_MS`, `NBT_MEDIA_GAIN_DB`, `NBT_GUIDANCE_GAIN_DB`, `NBT_SYSTEM_GAIN_DB` | Browser mode ducking: media level under a prompt or system sound (default `-12` dB), ramp down / hold / ramp up (default `80` / `600` / `500` ms), fixed per-stream gains (default `0` dB) |
+| `NBT_SYSTEM_SINK` | `1` / `0` forces the SYSTEM_AUDIO sink (ch 16) in / out of service discovery (default: in browser mode only) |
 | `NBT_SPEECH=1`, `NBT_SPEECH_EP`, `NBT_SPEECH_SRC`, `NBT_SPEECH_SINK` | Play AA speech (ch 8) on an A2I endpoint. Off, test parked only |
 | `NBT_AUDIO_STAGE`, `NBT_MEDIA_RATE`, `NBT_ROUTE_MODE`, `NBT_ROUTE_MEDIA`, `NBT_ROUTE_NAV`, `NBT_ROUTE_SINK` | A2I pipeline (`NBT_AUDIO_BT=0` only). Stages 0-2 are car-stable but not audible yet. Test parked only |
 | `NBT_MIC_DUMP=1` | Dump captured mic PCM |
@@ -428,6 +461,7 @@ Leave these unset unless you are testing.
 | `NBT_TOUCH_PROBE=1`, `NBT_TOUCH_PROBE_SECS` | Log raw touch frames only |
 | `NBT_KNOB_RAW=1` | Log every raw controller message |
 | `NBT_GEAR_REVERSE` | Gear value for R (default 2; car codes 3 P, 1 N, 2 R, 5 D) |
+| `NBT_NEUTRAL_RESUME_S`, `NBT_GEAR_NEUTRAL` | Manual gearbox: seconds in neutral straight after reverse before Android Auto comes back over the park-assist view (default `5`; `0` = off). Leaving neutral or going back into reverse cancels it; not after you exited Android Auto. Gear value for N (default 1). Log: `[Gear] ... reverse -> neutral`. Not car-verified |
 | `NBT_REVERSE_FOCUS=1`, `NBT_BACK_HOLD_FOCUS=1` | Also tell the phone it lost the screen in reverse / on BACK hold |
 | `NBT_CP_HANDOFF=0` | Turns off the CarPlay hand-off (screen window and decoder created at start and never retuned for CarPlay, as before v1.8.32) |
 | `NBT_CP_LIVE_RETUNE=0` | Do not give the decoder CarPlay's settings when CarPlay takes the screen during a live Android Auto session (v1.8.37) |
@@ -436,9 +470,40 @@ Leave these unset unless you are testing.
 | `NBT_CAR_MAKE/MODEL/YEAR`, `NBT_VEHICLE_ID`, `NBT_HU_MAKE/MODEL`, `NBT_SW_VERSION`, `NBT_BT_ADDR` | Single identity fields |
 | `NBT_CARPLAY_INI` | Read a different `carplay.ini` (never the factory template in `/opt/conn/data/carplay/`) |
 | `NBT_CTL_PORT` | Control port (default 52790) |
+| `NBT_KOMBI_NAV` | `1` / `0` forces the cluster/HUD arrows on / off, whatever the menu checkbox says (default: the checkbox) |
+| `NBT_KOMBI_NAV_APPROACH_MI` | Show a maneuver only within this many miles (default `1`, `0.1`..`9.9`; `0` = at once) |
+| `NBT_KOMBI_NAV_SHOW_BAR=1` | Keep the cluster's red distance bar (hidden by default: without an iDrive route its percentage means nothing) |
+| `NBT_KOMBI_NAV_YIELD=0` | Don't watch the system log for iDrive routes |
+| `NBT_KOMBI_NAV_LANES=0` | No lane row in the cluster / HUD (the arrows stay) |
+| `NBT_KOMBI_NAV_INPLACE` | How the next maneuver (or a lane change) is sent on a route already shown: `1` (default) = an in-place update of the shown maneuver, the cluster's own update block, so it doesn't rebuild the route; `2` = the same without the guiding model; `0` = the whole route graph again. A guidance gap (rerouting) always sends the whole graph |
+| `NBT_KOMBI_NAV_HANDLE`, `NBT_KOMBI_NAV_HOST`, `NBT_KOMBI_NAV_PORT` | KOMBI guidance instance handle (default `0xC8`, the same on every boot seen), address (`160.48.199.96`) and port (`30502`) |
 | `NBT_DIAG=1`, `NBT_VERBOSE` | Window/LayerManager dump 8 s into a session; verbose protocol log |
 
 Old "squashed" picture mode: `NBT_VID_INSETS=off`, `NBT_VID_SRC_H=480`, `NBT_VID_DST_H=480`, `NBT_TOUCH_SY=1.5`.
+
+### Browser audio mode
+
+The default since v1.8.61 (car-verified). `NBT_AUDIO_MODE=bt` in `nbt-aad.env` goes back to Bluetooth mode.
+
+- The phone gets three audio sinks: media (ch 9, 48 kHz stereo), guidance (ch 8, 16 kHz mono: nav prompts, Assistant
+  speech, message read-outs) and a new system-audio sink (ch 16, 16 kHz mono: notification chimes, UI sounds). Media
+  then no longer goes to Bluetooth A2DP.
+- The daemon mixes the three streams and ducks the media under prompts and system sounds (`NBT_DUCK_*`).
+- It plays the mix as one more client of the car's browser audio (`/opt/mm/lib/libasound/libasound.so` ->
+  `dev-libasound` -> A2I `input_stereo_3`) and asks for the browser audio source with `audioconn -b 0xb8`. The
+  CarPlay sources can't be used: they refuse to allocate unless an iPhone is connected.
+- `0xb8` is an *interrupting* source (like the Owner's Manual audio): while it is built the radio or Bluetooth source is
+  paused and iDrive's Media menu still shows it. The daemon builds it when Android Auto first makes a sound. Once AA
+  media has played it is kept through pauses and released after `NBT_BROWSER_IDLE_S` (10) s of silence; when only a
+  prompt or a system sound played (you are listening to the radio) it is released `NBT_BROWSER_PROMPT_IDLE_MS` (1000)
+  ms after it, so the radio is cut only for the prompt. Audio that arrives before the car grants the source waits, so
+  the start of a prompt is not cut off.
+- Calls are unchanged (Bluetooth hands-free). Whether `0xb8` comes back by itself after a call is not known yet.
+
+What to look for in the log: `[Main] audio mode: browser`, `[SDR] added channel 16`, `[Browser] PCM open: card ..`,
+`[Browser] device setup: ..`, `[Browser] connection 0xb8 granted`, `[Browser] media ducked under a prompt ..`, and the
+10 s `[Browser] blocks ..` statistics line (queued / dropped bytes per stream, route state, write errors).
+Handy checks from the shell: `audioconn -l` (is `0xb8` listed as `BrowserFront`?) and `sloginfo | grep -i preAllocate`.
 
 ## Logs
 
@@ -655,6 +720,36 @@ nbt-aad logs the first 40 C10/C20 messages raw (`[Knob] ... (CCS protocol)`).
 7. **Controller (`ccs_input`, `ccs_decoder.hpp`).** Observe-only MOST client on `DSYSMOSTServer` 4.5 that receives
    copies of the controller's FBlock 0xE5 status messages.
 
+### Cluster and HUD arrows (`kombi_nav`)
+
+- `aa_session` hands every channel 10 message (0x8000 and up) to a nav-status callback. `kombi_nav` copies the
+  newest 0x8003 (status), 0x8006 (next step), 0x8007 (distances), and the older 0x8004 / 0x8005, and returns.
+- A worker thread (4 ticks a second) decodes them (`kombi_nav_msg.hpp`: field numbers as in opencardev/aasdk,
+  maneuver types as androidx `Maneuver.TYPE_*`) and runs the state machine (`kombi_nav.cpp`):
+  - new maneuver: the full 97-frame route-start graph, maneuver 0 patched;
+  - changed distance text: one in-place distance frame (at most twice a second);
+  - no distance yet: wait up to 3 s, then `-` (never the template's own distance);
+  - lanes (0x8006 step field 3, `NavigationLane`): the graph carries a lane model; a lane-only change on the same
+    maneuver resends the graph at most every 3 s, and a 0x11 position update follows at most once a second.
+- The graph (`kombi_graph.hpp`) is a captured factory route start replayed byte for byte
+  (`kombi_graph_template.hpp`, road names replaced by neutral text of the same length). Only fields proven on the
+  car are changed: the direction enum in ManeuverDescription (0x0F), the distance text, its unit byte (0x01 mi,
+  0x05 ft) and the red bar in ManeuverDistance (0x1D), and the road in TextResource (0x03).
+- Lanes: the lane model (0x1B, method 0x0010 setLaneGuidingData) is decoded from 126 factory frames: per lane a kind
+  (1 take, 2 other) and one arrow in the direction enum, the boundary bytes, and the section it covers (route
+  positions in metres to the destination, as the 0x1D double). It is sent right before maneuver 0's 0x0F nodes, which
+  then list it; the template's own lane models are dropped (93 frames). The KOMBI shows the lane row while the car's
+  route position from the last 0x11 destination info lies inside the section, re-checked on every 0x11, so the
+  daemon sends one after the graph and then at most once a second, from the phone's metres to the turn (clamped into
+  the section). AA lane shapes: STRAIGHT 1, NORMAL_LEFT 6, NORMAL_RIGHT 7, SLIGHT_LEFT 2 are car-verified;
+  SLIGHT_RIGHT 3, SHARP_* 4/5 and U_TURN_* 8/9 follow the enum names. No image resources (road shields) are sent.
+- Direction enum: LEFT 6, RIGHT 7 and the destination flag 10 are car-verified. The other values follow the
+  KOMBI's enum names (HALF_LEFT 2, TIGHT_LEFT 4, UTURN_LEFT 8, ROUNDABOUT_CCW 15, HIGHWAY_OUT_RIGHT 29, FORK_LEFT 37,
+  ...) and may still need a parked check.
+- `kombi_client` speaks SOME/IP over TCP: KOMBI magic cookies are skipped, a connection error gets one reconnect,
+  and a non-E_OK reply stops the feature. The clear is the factory's own 6-frame cancel on a fresh connection, with
+  the state-0 frame alone as a fallback.
+
 ### Touch frame layout
 
 - Each datagram starts `B0 04 80 02` + BE32 length (datagram size - 8): a 16-byte header, then 8-byte records
@@ -756,7 +851,7 @@ Host tests in `tests/` build with a Linux g++ (WSL is fine):
 
 | Test | Covers |
 |---|---|
-| `test_sdr`, `test_sdr_drop` | Service discovery, channel drop list |
+| `test_sdr`, `test_sdr_drop` | Service discovery, channel drop list, audio mode, system-audio sink |
 | `test_wpp` | Bluetooth wireless handshake framing |
 | `test_bcl_detect` | Companion-app (BCL/Etch) link detection, incl. the BCL startup magic `12 34 56 78` |
 | `test_spp_link_policy` | Silent links (MyBMW / AAIdrive) put on hold, Android Auto links never |
@@ -768,7 +863,9 @@ Host tests in `tests/` build with a Linux g++ (WSL is fine):
 | `test_voice_scenario` | Voice scenario default / off switch |
 | `test_car_config` | `carplay.ini` parsing, NBT_SCREEN / NBT_VEHICLE |
 | `test_pcm` | Ring buffer + resampler |
+| `test_audio_mixer` | Browser mode mixer: ducking ramps, hold, saturation, gains |
 | `rhmiapp_host_test` (+ `rhmiapp_fake_appframework`) | iDrive app logic against a fake framework |
+| `test_kombi_nav_msg`, `test_kombi_graph`, `test_kombi_nav` (+ `src/kombi_nav.cpp src/kombi_client.cpp -lpthread`) | Cluster/HUD arrows: ch 10 decode, graph bytes, state machine + client against a fake KOMBI, iDrive-route watch, the daemon runtime end to end |
 | `test_media_payload.py` | Media metadata payloads |
 
 ## Source layout
@@ -779,7 +876,10 @@ Host tests in `tests/` build with a Linux g++ (WSL is fine):
   - Bluetooth and Wi-Fi: `wireless_setup`, `bluetooth_manager`, `spp_rereg.hpp`, `dsi_client`;
   - video and touch: `video_manager`, `touch_probe` (+ `touch_frame.hpp`, `touch_types.hpp`);
   - controller: `ccs_input` (+ `ccs_decoder.hpp`, `most_msg.hpp`, `ctl_wizard.hpp`);
-  - audio: `audio_route` (`audioconn` wrapper), `voice_scenario`, `audio_manager`, `a2i_stream`, `pcm_utils`;
+  - audio: `audio_route` (`audioconn` wrapper), `voice_scenario`, `browser_audio` + `audio_mixer` (browser mode),
+    `audio_manager`, `a2i_stream`, `pcm_utils`;
+  - cluster/HUD arrows: `kombi_nav` (+ `kombi_nav_msg.hpp`, `kombi_graph.hpp`, `kombi_graph_template.hpp`),
+    `kombi_client`;
   - other: `crash_handler`, `license_text.hpp`.
 - `include/`: `dhu_sdp.h` (canned service discovery), `a2i_client.h`, `dsi_controller.h`, `screen_video.h`.
 - `rhmiapp/`: the iDrive PluginApp. `plugin/`: the legacy HmiMain3D plugin.
@@ -795,7 +895,8 @@ Host tests in `tests/` build with a Linux g++ (WSL is fine):
 - `carplay.ini` screen codings such as `1180_480` or `900_540` are the CarPlay picture size, not always the panel: set
   `NBT_SCREEN` to the real panel size (e.g. `1280x480`, `1440x540`) if Android Auto doesn't fill the screen.
 - Media through the head unit's own audio path (A2I) is experimental and not audible yet.
-- HUD navigation arrows: researched in a separate fork, on hold.
+- Cluster/HUD arrows (`kombi_nav`): confirm on the car that the head unit reaches the KOMBI directly, run a drive,
+  and check the direction values other than LEFT / RIGHT / destination (parked).
 
 ## License
 

@@ -48,20 +48,20 @@ AASession::AASession()
     focus_user_data_ = NULL;
     mic_cb_ = NULL;
     mic_user_data_ = NULL;
+    nav_cb_ = NULL;
+    nav_user_data_ = NULL;
     mic_open_ = false;
     mic_sent_ = 0;
-    audio_frames_[0] = audio_frames_[1] = 0;
-    {   // touch forwarding is ON by default; NBT_TOUCH_FWD=0 disables it
-        const char* tf = getenv("NBT_TOUCH_FWD");
-        touch_fwd_ = !(tf && tf[0] == '0');
-    }
+    audio_frames_[0] = audio_frames_[1] = audio_frames_[2] = 0;
+    // Touch events are optional. The wake pipe is not: the knob, the microphone, and video
+    // focus are delivered through it, including when NBT_TOUCH_FWD=0.
+    touch_fwd_ = nbt::envFlag("NBT_TOUCH_FWD") != 0;
     wake_pipe_[0] = wake_pipe_[1] = -1;
-    if (touch_fwd_ && pipe(wake_pipe_) == 0) {
+    if (pipe(wake_pipe_) == 0) {
         fcntl(wake_pipe_[1], F_SETFL, fcntl(wake_pipe_[1], F_GETFL, 0) | O_NONBLOCK);
         fcntl(wake_pipe_[0], F_SETFL, fcntl(wake_pipe_[0], F_GETFL, 0) | O_NONBLOCK);
     } else {
         wake_pipe_[0] = wake_pipe_[1] = -1;
-        touch_fwd_ = false;
     }
 }
 
@@ -132,6 +132,11 @@ void AASession::postNightMode(bool night) {
 void AASession::setMicRequestCallback(MicRequestCallback cb, void* user_data) {
     mic_cb_ = cb;
     mic_user_data_ = user_data;
+}
+
+void AASession::setNavStatusCallback(NavStatusCallback cb, void* user_data) {
+    nav_cb_ = cb;
+    nav_user_data_ = user_data;
 }
 
 bool AASession::micOpen() {
@@ -226,6 +231,9 @@ bool AASession::start(int client_fd) {
 
     // Tear down any previous session first (phone reconnected before we noticed it left, or
     // the previous one ended on its own and was never reaped): wake it, then join.
+    // Clearing the flag before the join makes finishSession skip its callback, so a session
+    // that was still running is cleaned up here. A session that already ended has already run it.
+    bool live = isRunning();
     setRunning(false);
     wakeSession();
     if (thread_) {
@@ -233,11 +241,14 @@ bool AASession::start(int client_fd) {
         thread_ = 0;
     }
     releaseSocket();   // normally already done by the session thread; harmless if not
+    if (live && disconnect_cb_) disconnect_cb_(disconnect_user_data_);
 
     pthread_mutex_lock(&fd_mutex_);
     client_fd_ = client_fd;
     pthread_mutex_unlock(&fd_mutex_);
     reassembly_.clear();
+    reassembly_total_.clear();
+    reassembly_wire_.clear();
     sps_pps_cache_.clear();
     pthread_mutex_lock(&touch_mutex_);
     input_ready_ = false;
@@ -252,7 +263,7 @@ bool AASession::start(int client_fd) {
     mic_sent_ = 0;
     media_frames_ = 0;
     memset(av_session_, 0, sizeof(av_session_));
-    audio_frames_[0] = audio_frames_[1] = 0;
+    audio_frames_[0] = audio_frames_[1] = audio_frames_[2] = 0;
     setRunning(true);
 
     if (pthread_create(&thread_, NULL, &AASession::sessionThreadStub, this) != 0) {
@@ -307,7 +318,8 @@ bool AASession::readExact(uint8_t* buffer, size_t length) {
     size_t total = 0;
     uint32_t idle_ms = 0;
     const uint32_t limit_ms = rxTimeoutMs();
-    const bool need_select = (limit_ms != 0) || touch_fwd_;
+    const bool have_wake = wake_pipe_[0] >= 0;
+    const bool need_select = (limit_ms != 0) || have_wake;
     while (total < length && isRunning()) {
         int fd = client_fd_;
         if (fd < 0) return false;
@@ -316,7 +328,7 @@ bool AASession::readExact(uint8_t* buffer, size_t length) {
             FD_ZERO(&rf);
             FD_SET(fd, &rf);
             int maxfd = fd;
-            if (touch_fwd_ && wake_pipe_[0] >= 0) {
+            if (have_wake) {
                 FD_SET(wake_pipe_[0], &rf);
                 if (wake_pipe_[0] > maxfd) maxfd = wake_pipe_[0];
             }
@@ -339,7 +351,7 @@ bool AASession::readExact(uint8_t* buffer, size_t length) {
                 }
                 continue;
             }
-            if (touch_fwd_ && wake_pipe_[0] >= 0 && FD_ISSET(wake_pipe_[0], &rf)) {
+            if (have_wake && FD_ISSET(wake_pipe_[0], &rf)) {
                 char junk[64];
                 while (read(wake_pipe_[0], junk, sizeof(junk)) > 0) { }
                 drainTouch();
@@ -596,6 +608,7 @@ bool AASession::sendServiceDiscoveryResponse() {
         patchTouchConfig(sdr);
         dropSdrChannels(sdr);
         retypeGuidanceSink(sdr);
+        addSystemAudioSink(sdr);
         plain_sdr.insert(plain_sdr.end(), sdr.begin(), sdr.end());
     } else {
         std::vector<uint8_t> sdr(kDhuSdpProtobuf, kDhuSdpProtobuf + kDhuSdpProtobufLen);
@@ -603,6 +616,7 @@ bool AASession::sendServiceDiscoveryResponse() {
         patchTouchConfig(sdr);
         dropSdrChannels(sdr);
         retypeGuidanceSink(sdr);
+        addSystemAudioSink(sdr);
         plain_sdr.insert(plain_sdr.end(), sdr.begin(), sdr.end());
     }
 
@@ -787,7 +801,8 @@ void AASession::sessionLoop() {
             static unsigned frame_count[256];
             static int verbose = -1;
             if (verbose < 0) verbose = getenv("NBT_VERBOSE") ? 1 : 0;
-            if (!verbose && (channel == 6 || channel == 9 || channel == 12 || channel == 14)) {
+            if (!verbose && (channel == 6 || channel == 9 || channel == 12 || channel == 14 ||
+                             channel == AA_CH_SYSTEM_AUDIO)) {
                 unsigned n = frame_count[channel]++;
                 logit = (n < 30) || ((n % 300) == 0);
             }
@@ -823,6 +838,9 @@ void AASession::sessionLoop() {
             if (flags & 0x08) {
                 if (!cryptor_.decrypt(&payload[0], payload.size(), decrypted_chunk)) {
                     printf("[AASession] Failed to decrypt encrypted frame (%u bytes).\n", length);
+                    reassembly_[channel].clear();
+                    reassembly_total_.erase(channel);
+                    reassembly_wire_.erase(channel);
                     continue;
                 }
             } else {
@@ -837,6 +855,8 @@ void AASession::sessionLoop() {
             if (reassembly_[channel].size() + decrypted_chunk.size() > (8u * 1024u * 1024u)) {
                 printf("[AASession] Reassembly overflow on channel %u: dropping fragments.\n", channel);
                 reassembly_[channel].clear();
+                reassembly_total_.erase(channel);
+                reassembly_wire_.erase(channel);
                 continue;
             }
 
@@ -844,17 +864,44 @@ void AASession::sessionLoop() {
                 reassembly_[channel].clear();
                 reassembly_[channel].insert(reassembly_[channel].end(),
                                              decrypted_chunk.begin(), decrypted_chunk.end());
+                reassembly_total_[channel] = total_size;
+                reassembly_wire_[channel] = length;
                 continue; // Wait for remaining fragments
             } else if (frame_type == 0x00) { // MIDDLE
+                if (reassembly_total_.find(channel) == reassembly_total_.end()) {
+                    printf("[AASession] MIDDLE fragment on channel %u with no FIRST: dropping\n", channel);
+                    continue;
+                }
                 reassembly_[channel].insert(reassembly_[channel].end(),
                                              decrypted_chunk.begin(), decrypted_chunk.end());
+                reassembly_wire_[channel] += length;
                 continue; // Wait for remaining fragments
             } else if (frame_type == 0x02) { // LAST
+                bool had_first = reassembly_total_.find(channel) != reassembly_total_.end();
                 reassembly_[channel].insert(reassembly_[channel].end(),
                                              decrypted_chunk.begin(), decrypted_chunk.end());
+                reassembly_wire_[channel] += length;
+                uint32_t expect = reassembly_total_[channel];
+                uint32_t wire = reassembly_wire_[channel];
                 frame_data = reassembly_[channel];
                 reassembly_[channel].clear();
+                reassembly_total_.erase(channel);
+                reassembly_wire_.erase(channel);
+                if (!had_first) {
+                    printf("[AASession] LAST fragment on channel %u with no FIRST: dropping\n", channel);
+                    continue;
+                }
+                // total_size is the size the phone announced. The length fields are the bytes on the
+                // wire (larger once encrypted). A shortfall means this LAST closed an incomplete message.
+                if (expect != 0 && wire < expect) {
+                    printf("[AASession] channel %u reassembled %u wire bytes, phone announced %u: dropping\n",
+                           channel, wire, expect);
+                    continue;
+                }
             } else { // 0x03 = BULK (Single unfragmented message)
+                reassembly_[channel].clear();
+                reassembly_total_.erase(channel);
+                reassembly_wire_.erase(channel);
                 frame_data = decrypted_chunk;
             }
 
@@ -907,13 +954,17 @@ void AASession::sessionLoop() {
                 }
             } else if (channel == 10 && msg_id >= 0x8000) {
                 // Navigation status channel: guidance state (0x8003), next turn (0x8006), turn distance (0x8007), ...
-                // Informational only, nothing is answered. Before v1.6.3 the generic handlers below caught 0x8007 as a
-                // VideoFocusRequest and answered with a video message on ch 10: the phone dropped the session as soon
-                // as guidance started and kept reconnecting (car-seen 2026-10-24, followed by a head-unit reset).
+                // Nothing is answered; the messages go to the nav-status callback (kombi_nav). Before v1.6.3 the
+                // generic handlers below caught 0x8007 as a VideoFocusRequest and answered with a video message on
+                // ch 10: the phone dropped the session as soon as guidance started and kept reconnecting (car-seen
+                // 2026-10-24, followed by a head-unit reset).
                 static unsigned nav_msgs = 0;
                 if ((nav_msgs++ % 50) == 0 || msg_id == 0x8003)
                     printf("[AASession] nav status ch10: msg 0x%04X (%u bytes)%s\n", msg_id, (unsigned)frame_data.size(),
                            msg_id == 0x8003 ? (pbFirstVarint(frame_data, 2, 1) == 1 ? " guidance ACTIVE" : " guidance inactive") : "");
+                if (nav_cb_)
+                    nav_cb_(msg_id, frame_data.size() > 2 ? &frame_data[2] : NULL,
+                            frame_data.size() > 2 ? frame_data.size() - 2 : 0, nav_user_data_);
             } else if (channel == 12 && msg_id >= 0x8000) {
                 // Media playback status channel: 0x8001 = {state, source name e.g. "Apple Music", position} every
                 // second, 0x8003 = track metadata + album art. Informational only. Before v1.6.6 the generic AV
@@ -941,14 +992,15 @@ void AASession::sessionLoop() {
                 if (sess != 0xFFFFFFFFu) av_session_[channel & 31] = sess;
                 printf("[AASession] >>> Received AV START_INDICATION on Channel %u (session %u)! Projection ACTIVE!\n", channel,
                        sess == 0xFFFFFFFFu ? 0u : sess);
-                if ((channel == 8 || channel == 9) && audio_state_cb_) {
+                if (isAaAudioSinkChannel(channel) && audio_state_cb_) {
                     audio_state_cb_(channel, true, audio_state_user_data_);
                 }
-            } else if (msg_id == 0x8002 && (channel == 8 || channel == 9)) { // AV STOP_INDICATION (audio)
+            } else if (msg_id == 0x8002 && isAaAudioSinkChannel(channel)) { // AV STOP_INDICATION (audio)
                 printf("[AASession] >>> Received AV STOP_INDICATION on Channel %u.\n", channel);
                 if (audio_state_cb_) audio_state_cb_(channel, false, audio_state_user_data_);
-            } else if (touch_fwd_ && msg_id == 0x8002 && (channel == 3 || channel == 5 || channel == 7)) {
-                // Input BindingRequest: accept it (the phone waits for this before using the channel).
+            } else if (msg_id == 0x8002 && (channel == 3 || channel == 5 || channel == 7)) {
+                // Input BindingRequest: accept it even when touch forwarding is off. The knob, the
+                // microphone wake-up, and video focus share channel 7, and the phone waits for this.
                 printf("[AASession] >>> Input BindingRequest on Channel %u: accepting.\n", channel);
                 sendBindingResponse(channel);
                 if (channel == 7) {   // channel 7 = main touchscreen (1280x480) in our service discovery
@@ -977,17 +1029,19 @@ void AASession::sessionLoop() {
                     printf("[AASession] >>> Streaming Media Frame %u on Channel %u (%u bytes)\n",
                            media_frames_, channel, static_cast<unsigned int>(frame_data.size()));
                 }
-                if ((channel == 8 || channel == 9) && msg_id == 0x0000) {
-                    // Audio PCM: 2-byte ID + 8-byte PTS + interleaved s16le (ch 9 48 kHz stereo, ch 8 16 kHz mono).
+                if (isAaAudioSinkChannel(channel) && msg_id == 0x0000) {
+                    // Audio PCM: 2-byte ID + 8-byte PTS + interleaved s16le (ch 9 48 kHz stereo, ch 8 guidance and
+                    // ch 16 system audio 16 kHz mono).
                     if (frame_data.size() > 10) {
                         const size_t pcm_len = frame_data.size() - 10;
                         uint64_t pts = 0;
                         for (int b = 2; b < 10; ++b) pts = (pts << 8) | frame_data[b];
-                        uint32_t& n = audio_frames_[channel == 9 ? 1 : 0];
+                        uint32_t& n = audio_frames_[channel == AA_CH_MEDIA_AUDIO ? 1 : (channel == AA_CH_SYSTEM_AUDIO ? 2 : 0)];
                         ++n;
                         if (n <= 3 || (n % 500) == 0) {
                             printf("[AASession] audio %s frame #%u: %u bytes PCM, pts=%llu%s\n",
-                                   channel == 9 ? "media(ch9)" : "speech(ch8)", n, (unsigned)pcm_len,
+                                   channel == AA_CH_MEDIA_AUDIO ? "media(ch9)" :
+                                   (channel == AA_CH_SYSTEM_AUDIO ? "system(ch16)" : "speech(ch8)"), n, (unsigned)pcm_len,
                                    (unsigned long long)pts, audio_cb_ ? "" : " (no consumer)");
                         }
                         if (audio_cb_) {

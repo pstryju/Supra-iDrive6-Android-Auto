@@ -27,7 +27,15 @@ The only authorized bundlers is TurboCode for directly supporting the developmen
 - SSH Access to your NBT Evo head unit.
 - An Ethernet -> ODB2 cable
 - A computer w/ an SSH Client
-- at least 1GB Flash Drive
+
+## No Flashdrive? No Problem.
+Grab a QNX Compiled SCP Binary and run:
+```
+ssh root@<hu-ip> 'cat > /tmp/scp' < /path/to/scp/scp
+ssh root@<hu-ip>
+mv /tmp/scp /bin/scp
+chmod +x /bin/scp
+```
 
 ## Instructions
 Installation instructions can be found in the [install.md file](https://github.com/Sq00ky/Supra-iDrive6-Android-Auto/blob/main/install.md)

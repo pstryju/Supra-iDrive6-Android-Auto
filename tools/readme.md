@@ -19,3 +19,8 @@ Experimental AA widget appearance lives on experiment/aa-home-branding.
 Run the Node tests with `node --test tools/tests/*.test.mjs`. Firmware-specific
 checks additionally use `NBT_HMI_DIR` (the ID5 directory) and `NBT_HMI_DATA`
 (its data/ro directory); without those variables, firmware checks are skipped.
+
+`test-host.sh` runs the targeted native host regression suite, including audio,
+KOMBI against a local fake server, touch and session lifecycle tests. Run it
+from a writable copy of `milestone-7` on Linux with g++, pthreads and OpenSSL
+development libraries: `sh ../tools/test-host.sh`. It does not contact the car.

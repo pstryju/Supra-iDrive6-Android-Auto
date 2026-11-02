@@ -16,7 +16,7 @@ namespace nbt {
 typedef void (*SessionEndedCallback)(void* user_data);
 typedef void (*VideoFrameCallback)(uint32_t frame_index, const uint8_t* nal_data, size_t nal_len, uint64_t pts, void* user_data);
 typedef void (*CodecConfigCallback)(const uint8_t* config_data, size_t config_len, void* user_data);
-// Android Auto PCM (ch 8 speech / ch 9 media, message 0x0000 = 8-byte PTS + PCM) and stream state.
+// Android Auto PCM (ch 8 speech / ch 9 media / ch 16 system audio, message 0x0000 = 8-byte PTS + PCM) and stream state.
 typedef void (*AudioFrameCallback)(uint8_t channel, const uint8_t* pcm, size_t pcm_len, uint64_t pts, void* user_data);
 typedef void (*AudioStateCallback)(uint8_t channel, bool started, void* user_data);
 // Phone asked for video focus (VideoFocusRequest 0x8007 on the video channel): projected=false is the
@@ -24,6 +24,9 @@ typedef void (*AudioStateCallback)(uint8_t channel, bool started, void* user_dat
 typedef void (*VideoFocusCallback)(bool projected, uint32_t reason, void* user_data);
 // Microphone channel (ch 14): the phone opens (Assistant / voice search) or closes the car mic. Session thread.
 typedef void (*MicRequestCallback)(bool open, void* user_data);
+// Navigation status channel (ch 10, messages 0x8000 and up): the message id and its protobuf body (after the 2-byte
+// message id). Session thread: copy what you need and return, never block.
+typedef void (*NavStatusCallback)(uint16_t msg_id, const uint8_t* body, size_t len, void* user_data);
 
 class AASession {
 public:
@@ -39,6 +42,7 @@ public:
     void setAudioStateCallback(AudioStateCallback cb, void* user_data = NULL);
     void setVideoFocusCallback(VideoFocusCallback cb, void* user_data = NULL);
     void setMicRequestCallback(MicRequestCallback cb, void* user_data = NULL);
+    void setNavStatusCallback(NavStatusCallback cb, void* user_data = NULL);
     bool isActive() const { return isRunning(); }   // true from start() until the session ended or stop()
     // Touch forwarding (default on, NBT_TOUCH_FWD=0 disables): thread-safe, called from the touch thread.
     // Events are queued and sent by the session thread.
@@ -94,6 +98,8 @@ private:
     void* focus_user_data_;
     MicRequestCallback mic_cb_;
     void* mic_user_data_;
+    NavStatusCallback nav_cb_;
+    void* nav_user_data_;
     bool mic_open_;                                // guarded by touch_mutex_
     std::vector<std::vector<uint8_t> > mic_queue_; // guarded by touch_mutex_
     uint32_t mic_sent_;                            // session thread
@@ -128,10 +134,12 @@ private:
     void* audio_user_data_;
     AudioStateCallback audio_state_cb_;
     void* audio_state_user_data_;
-    uint32_t audio_frames_[2];   // [0] = ch 8 speech, [1] = ch 9 media (session thread only)
+    uint32_t audio_frames_[3];   // [0] = ch 8 speech, [1] = ch 9 media, [2] = ch 16 system (session thread only)
     uint32_t av_session_[32];    // AV session id per channel from START_INDICATION; echoed in media acks (session thread)
 
     std::map<uint8_t, std::vector<uint8_t> > reassembly_;
+    std::map<uint8_t, uint32_t> reassembly_total_;   // size the phone announced on the FIRST fragment
+    std::map<uint8_t, uint32_t> reassembly_wire_;    // sum of the fragment length fields
     uint32_t media_frames_;
     std::vector<uint8_t> sps_pps_cache_;
 };

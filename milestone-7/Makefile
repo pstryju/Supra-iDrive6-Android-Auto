@@ -19,6 +19,8 @@ SRCS = src/main.cpp \
        src/audio_manager.cpp \
        src/a2i_stream.cpp \
        src/audio_route.cpp \
+       src/audio_mixer.cpp \
+       src/browser_audio.cpp \
        src/pcm_utils.cpp \
        src/video_manager.cpp \
        src/tcp_server.cpp \
@@ -32,7 +34,9 @@ SRCS = src/main.cpp \
        src/bt_play.cpp \
        src/ccs_input.cpp \
        src/sdr_builder.cpp \
-       src/crash_handler.cpp
+       src/crash_handler.cpp \
+       src/kombi_client.cpp \
+       src/kombi_nav.cpp
 
 OBJS = $(SRCS:.cpp=.o)
 TARGET = nbt-aad
@@ -55,6 +59,10 @@ test_lm_layer: tests/test_lm_layer.cpp src/lm_layer.hpp src/lm_geometry.hpp
 	$(CXX) $(CXXFLAGS) -o $@ tests/test_lm_layer.cpp -lang-c++
 
 src/video_manager.o: src/lm_layer.hpp src/lm_geometry.hpp
+
+src/main.o: src/pending_request.hpp src/neutral_resume.hpp src/nbt_env.hpp src/kombi_nav.hpp src/browser_audio.hpp
+src/aa_session.o: src/aa_session.hpp src/nbt_env.hpp
+src/kombi_nav.o src/kombi_client.o: src/kombi_nav.hpp src/kombi_client.hpp src/kombi_graph.hpp src/kombi_graph_template.hpp src/kombi_nav_msg.hpp
 
 test_controls: test_controls.cpp src/dsi_client.cpp src/dsi_client.hpp src/most_msg.hpp src/ctl_wizard.hpp src/ccs_decoder.hpp
 	@echo [CXX] test_controls.cpp
