@@ -26,6 +26,8 @@ set(SOURCES
     src/pcm_utils.cpp
     src/video_manager.cpp
     src/tcp_server.cpp
+    src/usb_accessory.cpp
+    src/usb_direct.cpp
     src/aa_session.cpp
     src/aa_cryptor.cpp
     src/bluetooth_manager.cpp
@@ -64,4 +66,5 @@ target_link_libraries(nbt-aad PRIVATE
     ssl
     crypto
     screen
+    usbdi
 )

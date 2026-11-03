@@ -33,7 +33,7 @@ int main() {
         unsetenv(names[i]);
     }
     assert(nbt::wirelessEnabled() && nbt::knobEnabled());
-    assert(nbt::audioMode() == nbt::AUDIO_MODE_BROWSER);
+    assert(nbt::audioMode() == nbt::AUDIO_MODE_BT);
     setenv("NBT_AUDIO_BT", "yes", 1);
     assert(nbt::btAudioEnabled());
     setenv("NBT_AUDIO_MODE", "browser", 1);

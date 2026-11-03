@@ -12,6 +12,9 @@ build_run() {
 }
 build_run test_env
 build_run test_pending_request
+build_run test_session_owner
+build_run test_usb_log
+build_run test_usb_accessory src/usb_accessory.cpp src/usb_direct.cpp
 build_run test_ccs_independent
 build_run test_ccs_decoder
 build_run test_ccs_push

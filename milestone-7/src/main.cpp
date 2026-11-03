@@ -88,6 +88,8 @@
 #include "video_manager.hpp"
 #include "license_text.hpp"
 #include "tcp_server.hpp"
+#include "usb_accessory.hpp"
+#include "session_owner.hpp"
 #include "aa_session.hpp"
 #include "bluetooth_manager.hpp"
 #include "wireless_setup.hpp"
@@ -423,13 +425,16 @@ static void writeUiState(const char* state, int overlay) {
     close(fd);
 }
 static volatile bool g_sessionActive = false;   // AA session running (set by connect/end callbacks)
+static nbt::SessionOwner g_owner;               // which transport that session came in on (session_owner.hpp)
+static pthread_mutex_t g_connectMutex = PTHREAD_MUTEX_INITIALIZER;   // serializes startSession() (TCP and USB)
+static bool wirelessSessionActive() { return g_owner.get() == nbt::kTransportTcp; }
 static nbt::VideoManager* g_video = NULL;       // for the session callbacks (valid between init and teardown)
 static nbt::AudioManager* g_audio = NULL;       // same lifetime rule as g_video
 // NBT_AUDIO_MODE=browser: AA media + guidance + system audio mixed in the daemon and played through the car's browser
 // audio source (browser_audio.hpp). Same lifetime rule as g_video.
 static nbt::BrowserAudio* g_browser = NULL;
 static bool g_a2iAudio = false;                 // NBT_AUDIO_MODE=a2i (or NBT_AUDIO_BT=0): the staged AudioManager
-// Bluetooth audio mode (NBT_AUDIO_MODE=bt or NBT_AUDIO_BT=1; browser is the default since v1.8.61): AA audio stays on the phone's Bluetooth A2DP link; we only select the car's BT source.
+// Bluetooth audio mode (default again since v1.8.66; NBT_AUDIO_MODE=browser selects browser audio): AA audio stays on the phone's Bluetooth A2DP link; we only select the car's BT source.
 static bool g_btAudio = false;
 static nbt::AudioRoute g_btRoute;
 static uint32_t g_btSrc = 0x3a;                 // eSRC_A2DP (audioconn -l: ConnId 0xc7 AuxInBTAudio)
@@ -768,6 +773,7 @@ static bool cpLiveRetune() {
 }
 
 static nbt::TcpServer* g_tcp = NULL;           // set once the listener runs (wireless recovery re-creates it)
+static nbt::UsbAccessory* g_usb = NULL;        // set while Android Auto over USB runs (NBT_USB=1)
 static nbt::BluetoothManager* g_btMgr = NULL;   // set once the AA Bluetooth service registration is under way
 
 static uint32_t monoSecs() {
@@ -806,6 +812,23 @@ static void recoverWifiPath(const char* why) {
     fflush(stdout);
 }
 
+// The car's Wi-Fi hotspot config: NBT_AP_CFG, else iap2.cfg / iap2_Wifi.cfg. Cars without CarPlay (no Wi-Fi hotspot)
+// have none, and then there is nothing a phone could be told over Bluetooth.
+static const int kApCfgRecheckSec = 10;
+
+static bool apConfigPresent(const char* cfg) {
+    if (cfg) {
+        nbt::ApInfo ap;
+        return nbt::loadCarPlayApConfig(cfg, ap, true);
+    }
+    return !nbt::collectApCandidates(nbt::kApCfgPaths, nbt::kApCfgPathCount).empty();
+}
+
+static void logNoApConfig(const char* cfg) {
+    printf("[Wireless] no Wi-Fi hotspot config (%s): wireless Android Auto is unavailable, Bluetooth links are left "
+           "alone; checking again every %d s\n", cfg ? cfg : "iap2.cfg / iap2_Wifi.cfg", kApCfgRecheckSec);
+}
+
 static void* wirelessThread(void*) {
     const char* pinned = getenv("NBT_BTSPP_DEV");
     if (pinned && !*pinned) pinned = NULL;
@@ -836,6 +859,9 @@ static void* wirelessThread(void*) {
         printf("[Wireless] automatic Bluetooth service re-registration off (NBT_SPP_REREG_S=0)\n");
     bool idleWait = false;      // waiting for a link; the re-registration timer runs from when this started
     uint32_t idleStart = 0;
+    int apCfgState = -1;        // Wi-Fi hotspot config: -1 not checked yet, 0 none, 1 present
+    uint32_t apCfgChecked = 0;
+    bool usbHeld = false;       // a phone is on the USB cable (NBT_USB=1): wireless steps aside
     while (g_running) {
         // Nothing to do while a projection session is running; re-arm after it ends.
         if (g_sessionActive) { idleWait = false; sleep(1); continue; }
@@ -852,6 +878,33 @@ static void* wirelessThread(void*) {
                 }
                 apState = st;
             }
+        }
+
+        // A phone on the USB cable gets Android Auto over USB: leave the Bluetooth links alone, as without a hotspot
+        // config, so it is not also handed the Wi-Fi (its wireless connection would be refused by startSession()).
+        nbt::UsbAccessory* usb = g_usb;
+        bool usbPhone = usb && usb->phonePresent();
+        if (usbPhone != usbHeld) {
+            printf("[Wireless] %s\n", usbPhone ? "phone on the USB cable: Bluetooth links are left alone while it is"
+                                                 " plugged in"
+                                               : "no phone for USB any more (unplugged, or USB gave up on it): "
+                                                 "wireless Android Auto available");
+            usbHeld = usbPhone;
+        }
+        if (usbPhone) { idleWait = false; usleep(500000); continue; }
+
+        // No Wi-Fi hotspot config: do not open the phone's Bluetooth links (we would only close them again) and do
+        // not re-register the Bluetooth service; look for the config again every kApCfgRecheckSec.
+        if (apCfgState != 1) {
+            uint32_t now = monoSecs();
+            if (apCfgState < 0 || now - apCfgChecked >= (uint32_t)kApCfgRecheckSec) {
+                apCfgChecked = now;
+                int st = apConfigPresent(cfg) ? 1 : 0;
+                if (st == 0 && apCfgState < 0) logNoApConfig(cfg);
+                if (st == 1 && apCfgState == 0) printf("[Wireless] Wi-Fi hotspot config found: wireless Android Auto available\n");
+                apCfgState = st;
+            }
+            if (apCfgState != 1) { idleWait = false; usleep(500000); continue; }
         }
 
         // The SPP node only exists while the phone's Bluetooth link is up: poll for it first and
@@ -881,18 +934,20 @@ static void* wirelessThread(void*) {
         size_t apCount = 1;
         if (cfg) {
             if (!nbt::loadCarPlayApConfig(cfg, ap)) {
-                printf("[Wireless] AP config unreadable, retry in 10 s\n");
                 close(fd);
-                sleep(10);
+                logNoApConfig(cfg);
+                apCfgState = 0;
+                apCfgChecked = monoSecs();
                 continue;
             }
             apPath = cfg;
         } else {
             std::vector<nbt::ApCandidate> cands = nbt::collectApCandidates(nbt::kApCfgPaths, nbt::kApCfgPathCount);
             if (cands.empty()) {
-                printf("[Wireless] no readable CarPlay AP config (iap2_Wifi.cfg / iap2.cfg), retry in 10 s\n");
                 close(fd);
-                sleep(10);
+                logNoApConfig(cfg);
+                apCfgState = 0;
+                apCfgChecked = monoSecs();
                 continue;
             }
             apCount = cands.size();
@@ -957,12 +1012,13 @@ static void* wirelessThread(void*) {
             s_fails = 0;
             // Keep the Bluetooth link open and serviced (ping replies, repeated AP info requests) for
             // as long as the phone wants it: closing it early makes the phone abort the wireless setup.
-            bool everActive = false;
+            bool everActive = false;   // the wireless phone connected (a USB session does not count)
+            bool toUsb = false;        // the phone was plugged in meanwhile: Android Auto continues over USB
             int tick = 0;
             while (g_running) {
                 bool alive = nbt::wppService(fd, 1000, ap, g_aaPort);
                 ++tick;
-                if (g_sessionActive) everActive = true;
+                if (wirelessSessionActive()) everActive = true;
                 if (!alive && nbt::lastLinkForeign()) { if (!pinned) markSppForeign(dev); break; }
                 if (!alive) {
                     printf("[Wireless] [%9.3f] Bluetooth link closed by the phone\n", upSec());
@@ -973,17 +1029,24 @@ static void* wirelessThread(void*) {
                     if (!g_sessionActive && !everActive && !pinned) noteSppLinkEnd(dev, nbt::lastLinkSpokeWpp());
                     break;
                 }
+                if (!everActive && g_usb && g_usb->phonePresent()) {
+                    printf("[Wireless] phone on the USB cable: releasing the Bluetooth link, Android Auto goes over "
+                           "USB\n");
+                    toUsb = true;
+                    break;
+                }
                 if (!g_sessionActive && (tick % 10) == 5) logStations("waiting for phone TCP connect");
                 if (!everActive && tick > 90) { printf("[Wireless] phone did not connect within 90 s\n"); break; }
-                if (everActive && !g_sessionActive) { printf("[Wireless] session ended, releasing the Bluetooth link\n"); break; }
+                if (everActive && !wirelessSessionActive()) { printf("[Wireless] session ended, releasing the Bluetooth link\n"); break; }
             }
             g_btLink = 0;
             close(fd);
             if (!pinned) noteSppDirection(dev, nbt::lastLinkSpokeWpp() || everActive);
             // A phone that joined the Wi-Fi usually drops Bluetooth before its TCP connect arrives: give it a
             // few seconds before counting this as a "never joined" try.
+            if (toUsb) continue;       // not a failed wireless try: no recovery, no passphrase rotation
             for (int w = 0; !everActive && g_running && w < 40; ++w) {
-                if (g_sessionActive) everActive = true;
+                if (wirelessSessionActive()) everActive = true;
                 else usleep(200000);
             }
             if (!everActive) recoverWifiPath("phone took the Wi-Fi details but did not connect");
@@ -1144,6 +1207,7 @@ static void onSessionEnded(void* user_data) {
     g_focusRequest.clear();
     g_micRequest.clear();
     g_sessionActive = false;
+    g_owner.set(nbt::kTransportNone);
     nbt::TcpServer* server = reinterpret_cast<nbt::TcpServer*>(user_data);
     double now = upSec(), dur = g_sessionStartS > 0 ? now - g_sessionStartS : -1;
     printf("[Main] [%9.3f] Android Auto session ended after %.1f s. Resuming auto-connector probing...\n", now, dur);
@@ -1177,30 +1241,57 @@ static void onSessionEnded(void* user_data) {
     }
 }
 
-static void onClientConnected(int client_fd, void* user_data) {
-    nbt::TcpServer* server = reinterpret_cast<nbt::TcpServer*>(user_data);
+// UsbAccessory: no new USB session (and no accessory switch) while a phone is already connected, and a USB bridge
+// whose session is over (owner no longer USB) is ended.
+static nbt::Transport sessionOwner(void*) {
+    return g_owner.get();
+}
+
+// The one way a session starts, for both transports (the TCP accept / connector threads and the USB watch thread
+// may call it at the same time): mayStart() decides whether `t` may take the session from its current owner.
+static void startSession(int client_fd, nbt::TcpServer* server, nbt::Transport t) {
+    pthread_mutex_lock(&g_connectMutex);
+    nbt::Transport cur = g_owner.get();
+    if (!nbt::mayStart(cur, t)) {
+        printf("[Main] [%9.3f] %s Android Auto session running: refusing the %s connection on fd %d\n", upSec(),
+               nbt::transportName(cur), nbt::transportName(t), client_fd);
+        close(client_fd);
+        pthread_mutex_unlock(&g_connectMutex);
+        return;
+    }
+    // End the session this one replaces (a wireless phone that reconnected before we noticed it left) before
+    // starting: its onSessionEnded() runs now, so it cannot clear the new session's flags afterwards.
+    g_session.stop();
+    g_owner.set(t);
     g_sessionStartS = upSec();
-    printf("[Main] [%9.3f] Android Auto client connected on fd %d. Initializing aasdk session...\n", g_sessionStartS,
-           client_fd);
+    printf("[Main] [%9.3f] Android Auto client connected over %s on fd %d. Initializing aasdk session...\n",
+           g_sessionStartS, nbt::transportName(t), client_fd);
     g_sessionActive = true;
+    if (server) server->markSessionActive();
     if (g_video && nbt::VideoManager::cpHandoff()) g_video->prepareForSession();   // decoder ready before frames
     if (!g_session.start(client_fd)) {
         // start() closed the fd; make sure the server does not wait for a session that never began
+        g_owner.set(nbt::kTransportNone);
         g_sessionActive = false;
         if (server) server->notifySessionEnded();
+        pthread_mutex_unlock(&g_connectMutex);
         return;
     }
-    // start() joined any previous session thread, so that thread's onSessionEnded() has finished.
-    // Re-assert "active" now: a stale end-of-session callback may have cleared the flags between
-    // the assignments above and the join (phone reconnecting while the old session was dying).
-    g_sessionActive = true;
-    if (server) server->markSessionActive();
     if (g_btAudio) {
         char d[64];
         btDescribe(d, sizeof(d));
         printf("[BtAudio] session started: requesting car Bluetooth audio %s\n", d);
         if (!btRequestSource()) printf("[BtAudio] could not queue audioconn\n");
     }
+    pthread_mutex_unlock(&g_connectMutex);
+}
+
+static void onClientConnected(int client_fd, void* user_data) {
+    startSession(client_fd, reinterpret_cast<nbt::TcpServer*>(user_data), nbt::kTransportTcp);
+}
+
+static void onUsbConnected(int client_fd, void* user_data) {
+    startSession(client_fd, reinterpret_cast<nbt::TcpServer*>(user_data), nbt::kTransportUsb);
 }
 
 // One-shot diagnostics for "frames reach the decoder but nothing is visible": dump the LayerManager
@@ -1353,11 +1444,11 @@ static void onKnobEvent(const nbt::CcsEvent& ev, void* user) {
     }
 }
 
-#define NBT_AAD_BUILD "v1.8.61-develop"
+#define NBT_AAD_BUILD "v1.8.72-develop-usb"
 
 // ---- log destination ------------------------------------------------------------------------------------------
-// Default: no log file and nothing kept in RAM (the iDrive app sends our stdout to /dev/null; from a shell it stays on
-// the terminal). NBT_LOG_FILE=<path> forces a file. The iDrive app's "Save logs to USB" checkbox (flag
+// Default: no USB file; stdout (which the iDrive app sends to /dev/null) goes to the RAM log /dev/shmem/nbt-aad.log
+// (5 MB cap, see stdoutToRamOrNull); from a shell it stays on the terminal / the user's redirect. NBT_LOG_FILE=<path> forces a file. The iDrive app's "Save logs to USB" checkbox (flag
 // /var/opt/aa/usblog, usb_log.hpp) makes us append to <stick>/nbt-aad.log on the first writable /mnt/umass* stick;
 // checked at start and every 5 s, so a stick plugged in later is picked up and a removed one is let go.
 static bool g_logForced = false;
@@ -1365,11 +1456,55 @@ static char g_usbLogPath[192] = "";
 
 static bool logPersistent() { return g_logForced || g_usbLogPath[0] != 0; }
 
+// RAM log (v1.8.67, usb_log.hpp ramlog): with no USB / NBT_LOG_FILE log, stdout goes to /dev/shmem/nbt-aad.log
+// (fresh per run, 5 MB cap; NBT_RAM_LOG=0 = off). Only replaces /dev/null: a shell run on a terminal or redirected to
+// a file of the user's choosing keeps its stdout.
+static bool g_ramLog = false;      // stdout is the RAM log now
+static bool g_ramUsed = false;     // the RAM log was opened this run (later opens append)
+static bool g_ramFull = false;     // cap reached: no more RAM logging this run
+
+static bool ramLogWanted() { return nbt::envFlag("NBT_RAM_LOG") != 0 && !g_ramFull; }
+
+static bool stdoutIsNull() {
+    struct stat a, b;
+    if (fstat(1, &a) != 0 || stat("/dev/null", &b) != 0) return false;
+    return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+
 static void stdoutToNull() {
     fflush(stdout);
+    g_ramLog = false;
     if (!freopen("/dev/null", "a", stdout)) return;
     setvbuf(stdout, NULL, _IOLBF, 0);
     dup2(fileno(stdout), 2);
+}
+
+// /dev/null -> RAM log when wanted; otherwise /dev/null.
+static void stdoutToRamOrNull() {
+    if (!ramLogWanted()) { stdoutToNull(); return; }
+    fflush(stdout);
+    if (!freopen(nbt::ramlog::kDaemonPath, g_ramUsed ? "a" : "w", stdout)) { stdoutToNull(); return; }
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    dup2(fileno(stdout), 2);
+    g_ramLog = true;
+    if (g_ramUsed) printf("[Log] back on the RAM log %s\n", nbt::ramlog::kDaemonPath);
+    g_ramUsed = true;
+}
+
+// Main loop, every tick: stop the RAM log before it can reach 5 MB.
+static void checkRamLogCap() {
+    if (!g_ramLog) return;
+    struct stat st;
+    if (fstat(fileno(stdout), &st) != 0 || !nbt::ramlog::daemonMustStop((long)st.st_size)) return;
+    fputs(nbt::ramlog::kFullLine, stdout);
+    g_ramFull = true;
+    stdoutToNull();
+}
+
+static void printHuVersion() {
+    char v[96];
+    nbt::huVersion(v, sizeof(v));
+    printf("  HU software / nav version: %s\n", v);
 }
 
 static void serviceUsbLog(bool atStart) {
@@ -1383,7 +1518,7 @@ static void serviceUsbLog(bool atStart) {
         if (on && nbt::usblog::isWritableDir(dir)) return;
         printf("[Log] %s: USB log closed\n", on ? "USB stick gone" : "Save logs to USB turned off");
         g_usbLogPath[0] = 0;
-        stdoutToNull();
+        stdoutToRamOrNull();
         return;
     }
     char stick[128];
@@ -1392,14 +1527,19 @@ static void serviceUsbLog(bool atStart) {
     nbt::usblog::logPath(path, sizeof(path), stick, nbt::usblog::kDaemonName);
     if (isatty(1)) printf("[Log] Save logs to USB is on: logging to %s\n", path);
     fflush(stdout);
-    if (!freopen(path, "a", stdout)) { stdoutToNull(); return; }
+    if (g_ramLog) printf("[Log] USB stick found: logging to %s (the RAM log %s stops here)\n", path, nbt::ramlog::kDaemonPath);
+    fflush(stdout);
+    if (!freopen(path, "a", stdout)) { stdoutToRamOrNull(); return; }
     setvbuf(stdout, NULL, _IOLBF, 0);
     dup2(fileno(stdout), 2);
+    g_ramLog = false;
     snprintf(g_usbLogPath, sizeof(g_usbLogPath), "%s", path);
     printf("---- nbt-aad log appended to %s (Save logs to USB, fsync every 2 s) ----\n", path);
-    if (!atStart)
-        printf("  Build: " NBT_AAD_BUILD " (%s %s): USB stick found while running, earlier lines were not saved\n",
-               __DATE__, __TIME__);
+    if (!atStart) {
+        printf("  Build: " NBT_AAD_BUILD " (%s %s): USB stick found while running, earlier lines were not saved%s\n",
+               __DATE__, __TIME__, g_ramUsed ? " here (see the RAM log)" : "");
+        printHuVersion();
+    }
 }
 
 int main(int argc, char* argv[]) {
@@ -1412,6 +1552,7 @@ int main(int argc, char* argv[]) {
     const char* log_file = getenv("NBT_LOG_FILE");
     if (log_file && *log_file) g_logForced = (freopen(log_file, "a", stdout) != NULL);
     else serviceUsbLog(true);
+    if (!logPersistent() && stdoutIsNull()) stdoutToRamOrNull();   // started by the iDrive app with no USB log
     nbt::installProcessGuards();   // first: line-buffered log, SIGPIPE ignored, fatal-signal report (setvbuf must precede any output)
     if (g_logForced) printf("---- nbt-aad log appended to %s (fsync every 2 s) ----\n", log_file);
     printf("====================================================\n");
@@ -1419,6 +1560,8 @@ int main(int argc, char* argv[]) {
     printf("  Platform: BMW NBT Evo ID6 / Toyota GR Supra (J29) \n");
     printf("  OS: QNX Neutrino RTOS (ARMv7LE)                   \n");
     printf("  Build: " NBT_AAD_BUILD " (%s %s)\n", __DATE__, __TIME__);
+    printHuVersion();
+    if (g_ramLog) printf("  Log: RAM %s (fresh per run, 5 MB cap; NBT_RAM_LOG=0 = off)\n", nbt::ramlog::kDaemonPath);
     nbt::printNbtAadBannerNotice();
     printf("====================================================\n");
     printf("----------------------------------------------------\n");
@@ -1548,6 +1691,14 @@ int main(int argc, char* argv[]) {
     g_tcp = &tcp_server;
     g_kombiNav.start();            // idle until "Turn arrows in cluster/HUD" (or NBT_KOMBI_NAV=1) is on
     nbt::g_fatal_hook = &nbt::kombinav::KombiNav::onFatalSignal;
+
+    // 4b. Android Auto over USB (NBT_USB=1, experimental). Same user data as the TCP server, so its "session
+    // active" state also covers a USB phone and the auto-connector stays quiet; startSession() picks the owner.
+    nbt::UsbAccessory usb(&onUsbConnected, &tcp_server, &sessionOwner, NULL);
+    if (nbt::usbEnabled()) {
+        if (usb.start()) g_usb = &usb;
+        else printf("[Main] Android Auto over USB failed to start.\n");
+    }
 
     // 5. Initialize Bluetooth SDP Subsystem (Advertise Wireless AA UUID)
     nbt::BluetoothManager bluetooth;
@@ -1713,6 +1864,7 @@ int main(int argc, char* argv[]) {
         if (log_sync_ticks == 2400 && unlink(kBootGuardFile) == 0)   // 10 min up: not part of a bootloop
             printf("[Main] running for 10 min: autostart bootloop guard cleared\n");
         if ((log_sync_ticks % 20) == 0) serviceUsbLog(false);   // every 5 s: stick plugged in / removed, checkbox
+        checkRamLogCap();                                         // every tick: RAM log 5 MB cap
         if (logPersistent() && (log_sync_ticks % 8) == 0) { fflush(stdout); fsync(fileno(stdout)); }
         if (act && !was_active) { g_userExit = 0; g_carExit = 0; }   // a new phone session comes up in Android Auto
         if (g_backState == 1 && (uint32_t)(monoMs() - g_backDownMs) >= backHoldMs()) {
@@ -1878,6 +2030,9 @@ int main(int argc, char* argv[]) {
     printf("[Main] [+%.2f s] cluster/HUD arrows stopped\n", upSec() - t0);
     tcp_server.stop();         // no more onClientConnected -> no session can start behind our back
     printf("[Main] [+%.2f s] listener stopped\n", upSec() - t0);
+    g_usb = NULL;              // the wireless thread stops asking it
+    usb.stop();                // no new USB session either; ends the USB bridge (and with it a USB session)
+    printf("[Main] [+%.2f s] USB accessory stopped\n", upSec() - t0);
     g_session.stop();
     printf("[Main] [+%.2f s] session stopped\n", upSec() - t0);
     g_video = NULL;

@@ -42,9 +42,10 @@ inline bool knobEnabled() {
 // opened in this mode. Overrides: NBT_BT_SRC (default 0x3a eSRC_A2DP), NBT_BT_SINK (default 0x1
 // eSNK_SPEAKERS), NBT_BT_RELEASE=1 (release the source when the phone disconnects), NBT_SDR_DROP.
 // Audio path for Android Auto sound. NBT_AUDIO_MODE picks it; when unset, the older NBT_AUDIO_BT switch decides
-// (on = bt, 0/off = a2i) and with neither set the default is browser (car-verified, v1.8.61).
-//   bt       media, nav prompts and Assistant speech stay on the phone's Bluetooth A2DP link
-//   browser  (default) the AA media (ch 9), guidance (ch 8) and system-audio (ch 16) streams are mixed in the
+// (on = bt, 0/off = a2i) and with neither set the default is bt again (v1.8.66; browser was the default in
+// v1.8.61..v1.8.65 and stays available with NBT_AUDIO_MODE=browser).
+//   bt       (default) media, nav prompts and Assistant speech stay on the phone's Bluetooth A2DP link
+//   browser  the AA media (ch 9), guidance (ch 8) and system-audio (ch 16) streams are mixed in the
 //            daemon, with media ducked under guidance/system sounds, and played through the car's browser audio
 //            source (dev-libasound -> A2I input_stereo_3, ConnectionMaster connection 0xb8). See browser_audio.hpp.
 //   a2i      the old staged A2I pipeline (audio_manager.cpp, NBT_AUDIO_STAGE); not audible on the car
@@ -58,7 +59,7 @@ inline AudioMode audioMode() {
         if (strcmp(m, "bt") == 0) return AUDIO_MODE_BT;
     }
     int bt = envFlag("NBT_AUDIO_BT");
-    return bt == 0 ? AUDIO_MODE_A2I : bt == 1 ? AUDIO_MODE_BT : AUDIO_MODE_BROWSER;
+    return bt == 0 ? AUDIO_MODE_A2I : AUDIO_MODE_BT;
 }
 
 inline const char* audioModeName(AudioMode m) {
@@ -71,6 +72,31 @@ inline bool btAudioEnabled() {
 
 inline bool browserAudioEnabled() {
     return audioMode() == AUDIO_MODE_BROWSER;
+}
+
+// Android Auto over USB through the head unit's AOA drivers (usb_accessory.cpp). Experimental, not car-verified,
+// so off unless NBT_USB=1 / on / yes / true: it switches any Android phone plugged in while the daemon runs into
+// accessory mode, which takes it away from iDrive's USB media (MTP) until it is replugged.
+inline bool usbEnabled() {
+    const char* e = getenv("NBT_USB");
+    if (!e || !*e) return false;
+    return strcmp(e, "1") == 0 || strcmp(e, "on") == 0 || strcmp(e, "yes") == 0 || strcmp(e, "true") == 0;
+}
+
+// NBT_USB_DIRECT=1 (with NBT_USB=1, experimental): read the phone through libusbdi, not devc-serusb-aoap (which it
+// stops for the phone): see usb_direct.hpp.
+inline bool usbDirectEnabled() {
+    const char* e = getenv("NBT_USB_DIRECT");
+    if (!e || !*e) return false;
+    return strcmp(e, "1") == 0 || strcmp(e, "on") == 0 || strcmp(e, "yes") == 0 || strcmp(e, "true") == 0;
+}
+
+// NBT_USB_CLAIM_DRIVER=0: with NBT_USB_DIRECT, stop devc-serusb-aoap after it has started instead of keeping it from
+// starting (usb_direct.hpp). On by default.
+inline bool usbClaimDriverEnabled() {
+    const char* e = getenv("NBT_USB_CLAIM_DRIVER");
+    if (!e || !*e) return true;
+    return !(strcmp(e, "0") == 0 || strcmp(e, "off") == 0 || strcmp(e, "no") == 0 || strcmp(e, "false") == 0);
 }
 
 inline unsigned long envHex(const char* name, unsigned long def) {
