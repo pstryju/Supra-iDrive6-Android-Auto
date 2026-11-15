@@ -20,10 +20,15 @@ LDLIBS   := -lpthread -lssl -lcrypto -lm
 # The vendored speexdsp resampler, built as C the way the daemon builds it.
 SPEEX := $(ROOT)/src/audio/speex.c
 
+# The guidance runtime with both cluster drivers (KombiNav creates either).
+SRC_KOMBI_NAV := src/cluster/j29_client.cpp src/cluster/j29_display.cpp src/cluster/nav_core.cpp \
+                 src/cluster/hud6wa_display.cpp src/cluster/hud_terminal.cpp src/most/client.cpp tests/fake_dsi_client.cpp
+
 # Each test and the daemon sources it links (beyond its own .cpp).
+SRC_test_aa_proto          := src/wireless_setup.cpp
+SRC_test_aa_sensor_msg     :=
 SRC_test_alt_wifi          := src/wireless_setup.cpp
 SRC_test_env               := src/audio/config.cpp
-SRC_test_pending_request   :=
 SRC_test_lm_layer          :=
 SRC_test_ccs_independent   :=
 SRC_test_entry_key         :=
@@ -36,20 +41,33 @@ SRC_test_audio_format      := src/sdr_builder.cpp
 SRC_test_audio_mixer       := src/audio/mixer.cpp src/audio/playout.cpp src/audio/drift.cpp src/audio/stream_rate.cpp
 SRC_test_audio_route       := src/audio/audio_route.cpp
 SRC_test_bcl_detect        := src/wireless_setup.cpp
+SRC_test_boot_guard        :=
+SRC_test_overlay_watch     :=
+SRC_test_pf_aa             :=
 SRC_test_bt_play           := src/audio/bt_play.cpp
 SRC_test_car_config        := src/sdr_builder.cpp
+SRC_test_car_gps           := src/car/geoid.cpp src/car/gps.cpp src/most/client.cpp tests/fake_dsi_client.cpp
+SRC_test_car_vehicle       := src/car/vehicle.cpp src/most/client.cpp tests/fake_dsi_client.cpp
 SRC_test_ccs_config        :=
 SRC_test_ccs_decoder       :=
 SRC_test_ccs_input         := src/car/ccs_input.cpp src/most/client.cpp tests/fake_dsi_client.cpp
 SRC_test_ccs_push          :=
 SRC_test_cds_parse         :=
 SRC_test_ctl_wizard        :=
+SRC_test_hud6wa            := $(SRC_KOMBI_NAV)
+SRC_test_hud_terminal      := src/cluster/hud_terminal.cpp src/most/client.cpp tests/fake_dsi_client.cpp
+SRC_test_hudterm           :=
+SRC_test_j29_golden        := $(SRC_KOMBI_NAV)
+SRC_test_frame_queue       :=
+SRC_test_input_activity    := src/car/input_activity.cpp src/car/ccs_input.cpp src/most/client.cpp tests/fake_dsi_client.cpp
 SRC_test_kombi_graph       :=
-SRC_test_kombi_nav         := src/kombi_client.cpp src/kombi_nav.cpp
+SRC_test_kombi_nav         := $(SRC_KOMBI_NAV)
 SRC_test_kombi_nav_msg     :=
 SRC_test_lm_geometry       :=
 SRC_test_media_ack         :=
 SRC_test_media_msgs        :=
+SRC_test_media_state       :=
+SRC_test_mfl               :=
 SRC_test_mmr_launch        :=
 SRC_test_mmr_pps           :=
 SRC_test_most_client       := src/most/client.cpp tests/fake_dsi_client.cpp
@@ -59,14 +77,20 @@ SRC_test_most_registry     :=
 SRC_test_most_router       :=
 SRC_test_most_trace        := src/most/client.cpp src/most/trace.cpp tests/fake_dsi_client.cpp
 SRC_test_neutral_resume    :=
+SRC_test_keyframe_ask      :=
 SRC_test_pcm               := src/audio/pcm_ring.cpp src/audio/resampler.cpp $(SPEEX)
 SRC_test_resampler         := src/audio/resampler.cpp $(SPEEX)
 SRC_test_ptt               :=
 SRC_test_route_policy      :=
 SRC_test_sdr               := src/sdr_builder.cpp
 SRC_test_sdr_drop          := src/sdr_builder.cpp
+SRC_test_video_geometry    := src/sdr_builder.cpp
+SRC_test_session_control   := src/aa_cryptor.cpp src/aa_session.cpp src/audio/audio_acks.cpp src/crash_handler.cpp src/sdr_builder.cpp
 SRC_test_session_lifecycle := src/aa_cryptor.cpp src/aa_session.cpp src/audio/audio_acks.cpp src/crash_handler.cpp src/sdr_builder.cpp
+SRC_test_session_bye       := src/aa_session.cpp src/audio/audio_acks.cpp src/crash_handler.cpp src/sdr_builder.cpp
 SRC_test_session_owner     :=
+SRC_test_session_sensors   := src/audio/audio_acks.cpp src/crash_handler.cpp src/sdr_builder.cpp
+SRC_test_session_rx_timeout := src/audio/audio_acks.cpp src/crash_handler.cpp src/sdr_builder.cpp
 SRC_test_touch             := src/touch_probe.cpp
 SRC_test_touch_frame       :=
 SRC_test_usb_accessory     := src/tcp_server.cpp src/usb_accessory.cpp src/usb_direct.cpp src/wireless_setup.cpp
@@ -81,13 +105,14 @@ SRC_test_wpp               := src/wireless_setup.cpp
 ARGS_test_ccs_decoder := tests/fixtures/controls_2026-10-22_e5.txt
 ARGS_test_ccs_push    := tests/fixtures/controls_2026-10-23_push.txt
 ARGS_test_ccs_input   := tests/fixtures/controls_2026-10-23_push.txt
+ARGS_test_j29_golden  := tests/fixtures/j29_golden.txt
 
 TESTS := $(patsubst SRC_%,%,$(filter SRC_test_%,$(.VARIABLES)))
 
-.PHONY: all check tsan clean $(TESTS) $(addprefix run-,$(TESTS)) run-test_media_payload run-test_touch_split run-test_session_touch
+.PHONY: all check tsan clean $(TESTS) $(addprefix run-,$(TESTS)) run-test_media_payload run-test_aa_proto32 run-test_schema run-test_touch_split run-test_session_touch
 all: $(TESTS)
 
-check: $(addprefix run-,$(TESTS)) run-test_media_payload run-test_touch_split run-test_session_touch tsan
+check: $(addprefix run-,$(TESTS)) run-test_aa_proto32 run-test_media_payload run-test_schema run-test_touch_split run-test_session_touch tsan
 	@echo "[CHECK] all host tests passed"
 
 $(OUT):
@@ -110,13 +135,21 @@ run-$(1): $(OUT)/$(1)
 endef
 $(foreach t,$(TESTS),$(eval $(call TEST_RULES,$(t))))
 
+# This one #includes aa_session.cpp, so it is not in its SRC list, and with several sources -MF keeps only the last one's
+# dependencies: without this line, a change to the session would not rebuild it.
+$(OUT)/test_session_sensors: $(ROOT)/src/aa_session.cpp $(ROOT)/src/aa_session.hpp $(ROOT)/src/aa_sensor_msg.hpp $(ROOT)/src/aa_proto.hpp stub_cryptor.hpp
+$(OUT)/test_session_rx_timeout: $(ROOT)/src/aa_session.cpp $(ROOT)/src/aa_session.hpp $(ROOT)/src/aa_sensor_msg.hpp $(ROOT)/src/aa_proto.hpp stub_cryptor.hpp
+
+# Frames are not really encrypted in this one, so it can script the phone without a TLS handshake.
+$(OUT)/test_session_bye: CXXFLAGS += -include stub_cryptor.hpp
+
 # Not here: rhmiapp_host_test, which dlopens a host build of rhmiapp/libNbtAad.so linked against
 # rhmiapp_fake_appframework.cpp.
 
 # Compiles the payload-boundary block out of aa_session.cpp itself.
 # Both variants bind UDP 30599, so they must not run concurrently under make -j.
 run-test_touch_split: run-test_touch
-	@cd $(ROOT) && NBT_TOUCH_CONNECT=0 TOUCH_SPLIT=1 tests/$(OUT)/test_touch > tests/$(OUT)/test_touch_split.log 2>&1 \
+	@cd $(ROOT) && TOUCH_SPLIT=1 tests/$(OUT)/test_touch > tests/$(OUT)/test_touch_split.log 2>&1 \
 	  && echo "[PASS] test_touch (split)" || { tail -20 tests/$(OUT)/test_touch_split.log; exit 1; }
 
 run-test_session_touch: $(OUT)/test_session_lifecycle
@@ -126,6 +159,24 @@ run-test_session_touch: $(OUT)/test_session_lifecycle
 run-test_media_payload: | $(OUT)
 	@cd $(ROOT) && python3 tests/test_media_payload.py > tests/$(OUT)/test_media_payload.log 2>&1 \
 	  && echo "[PASS] test_media_payload.py" || { echo "[FAIL] test_media_payload.py"; tail -20 tests/$(OUT)/test_media_payload.log; exit 1; }
+
+# The messages our code builds, decoded by protoc against proto/. Host only: the daemon's build doesn't use protoc.
+DUMP_SRCS := dump_messages.cpp $(ROOT)/src/sdr_builder.cpp $(ROOT)/src/wireless_setup.cpp
+$(OUT)/dump_messages: $(DUMP_SRCS) | $(OUT)
+	$(HOST_CXX) $(CXXFLAGS) -MMD -MP -MF $@.d -o $@ $(DUMP_SRCS) $(LDLIBS)
+run-test_schema: $(OUT)/dump_messages
+	@if command -v protoc > /dev/null 2>&1; then \
+	  cd $(ROOT) && python3 tests/test_schema.py tests/$(OUT)/dump_messages > tests/$(OUT)/test_schema.log 2>&1 \
+	  && echo "[PASS] test_schema.py" || { echo "[FAIL] test_schema.py"; tail -20 tests/$(OUT)/test_schema.log; exit 1; }; \
+	else echo "[SKIP] test_schema.py: protoc not installed"; fi
+
+# The car's size_t is 32 bits, and some length bugs only show there. Skipped without a 32-bit toolchain.
+run-test_aa_proto32: | $(OUT)
+	@if echo 'int main(){std::string s;return (int)s.size();}' | $(HOST_CXX) -m32 -include string -x c++ -o /dev/null - 2>/dev/null; then \
+	  $(HOST_CXX) -m32 $(CXXFLAGS) -o $(OUT)/test_aa_proto32 test_aa_proto.cpp $(call srcs,test_aa_proto) -lpthread \
+	  && cd $(ROOT) && tests/$(OUT)/test_aa_proto32 > tests/$(OUT)/test_aa_proto32.log 2>&1 \
+	  && echo "[PASS] test_aa_proto (32-bit)" || { echo "[FAIL] test_aa_proto (32-bit) (tests/$(OUT)/test_aa_proto32.log)"; exit 1; }; \
+	else echo "[SKIP] test_aa_proto (32-bit): no -m32 toolchain"; fi
 
 # 400 session cycles under ThreadSanitizer.
 TSAN_SRCS := test_session_lifecycle.cpp $(call srcs,test_session_lifecycle)

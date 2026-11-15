@@ -66,6 +66,7 @@ $binaries = @(
     @('test_display', 'tools/test_display'),
     @('test_controls', 'tools/test_controls'),
     @('wfd_probe', 'tools/wfd_probe'),
+    @('pf_aa', 'tools/pf_aa'),
     @('plugin/libhmiaad.so', 'legacy/libhmiaad.so'),
     @('plugin/plugin_check', 'legacy/plugin_check')
 )

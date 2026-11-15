@@ -16,6 +16,7 @@ CXXFLAGS = -O2 -Wall -D_QNX_SOURCE -Wc,-std=gnu++0x -march=armv7-a -mfpu=vfpv3 -
 LDFLAGS  = -L./lib -la2i_client -lsocket -lssl -lcrypto -lscreen -lusbdi -lang-c++ -lm -Wl,-rpath,/opt/mm/lib:/lib:/usr/lib
 
 SRCS = src/main.cpp \
+       src/pf_aa_embed.cpp \
        src/audio/a2i_audio.cpp \
        src/audio/config.cpp \
        src/audio/bt_audio.cpp \
@@ -49,10 +50,17 @@ SRCS = src/main.cpp \
        src/most/trace.cpp \
        src/car/ccs_input.cpp \
        src/car/volume_input.cpp \
+       src/car/input_activity.cpp \
+       src/car/geoid.cpp \
+       src/car/gps.cpp \
+       src/car/vehicle.cpp \
        src/sdr_builder.cpp \
        src/crash_handler.cpp \
-       src/kombi_client.cpp \
-       src/kombi_nav.cpp \
+       src/cluster/j29_client.cpp \
+       src/cluster/j29_display.cpp \
+       src/cluster/nav_core.cpp \
+       src/cluster/hud_terminal.cpp \
+       src/cluster/hud6wa_display.cpp \
        src/volume_osd.cpp
 
 # C sources: the vendored speexdsp resampler (third_party/speexdsp, BSD-3), built through src/audio/speex.c.
@@ -69,7 +77,7 @@ TARGET = nbt-aad
 check:
 	$(MAKE) -C tests check
 
-all: $(TARGET) test_display test_controls test_lm_layer plugin rhmiapp wfd_probe
+all: $(TARGET) test_display test_controls test_lm_layer plugin rhmiapp wfd_probe pf_aa
 
 $(TARGET): $(OBJS)
 	@echo [LINK] $@
@@ -85,10 +93,6 @@ test_lm_layer: tests/test_lm_layer.cpp src/lm_layer.hpp src/lm_geometry.hpp
 	$(CXX) $(CXXFLAGS) -o $@ tests/test_lm_layer.cpp -lang-c++
 
 src/video_manager.o: src/lm_layer.hpp src/lm_geometry.hpp
-
-src/main.o: src/pending_request.hpp src/neutral_resume.hpp src/nbt_env.hpp src/kombi_nav.hpp src/audio/browser_audio.hpp
-src/aa_session.o: src/aa_session.hpp src/nbt_env.hpp
-src/kombi_nav.o src/kombi_client.o: src/kombi_nav.hpp src/kombi_client.hpp src/kombi_graph.hpp src/kombi_graph_template.hpp src/kombi_nav_msg.hpp
 
 test_controls: test_controls.cpp src/dsi_client.cpp src/dsi_client.hpp src/most/ids.hpp src/most/msg.hpp src/car/ctl_wizard.hpp src/car/ccs_decoder.hpp src/aa_keys.hpp
 	@echo [CXX] test_controls.cpp
@@ -149,6 +153,13 @@ wfd_probe: tools/wfd_probe.cpp src/alt_wifi.hpp src/wireless_setup.hpp
 	$(CXX) $(CXXFLAGS) -o $@ tools/wfd_probe.cpp -lsocket -lang-c++
 	@echo [DONE] Built $@
 
+# pf_aa: the Android Auto rules (TCP 5277 on uap0 / wfd0) in /fs/sda0/etc/pf.conf instead of pfctl -d.
+# pf_aa --install (backup to /opt/aa/pf.bak, rules, NBT_KEEP_PF=1) | --check | --uninstall (restore from pf.bak).
+pf_aa: tools/pf_aa.cpp tools/pf_aa.hpp
+	@echo [CXX] tools/pf_aa.cpp
+	$(CXX) $(CXXFLAGS) -o $@ tools/pf_aa.cpp -lang-c++
+	@echo [DONE] Built $@
+
 # Standalone volume-key capture/prompter: prints "press volume up 5x", waits, prints "press volume down 5x", waits, while
 # logging every MOST control message it can see to stdout and /mnt/umass01200t7/volcap.log. No daemon, no env needed.
 volcap: tools/volcap.cpp src/dsi_client.cpp src/dsi_client.hpp src/most/ids.hpp src/most/msg.hpp
@@ -158,11 +169,15 @@ volcap: tools/volcap.cpp src/dsi_client.cpp src/dsi_client.hpp src/most/ids.hpp 
 
 clean:
 	@echo [CLEAN] Removing object files and binaries
-	rm -f $(OBJS) $(OBJS:.o=.d) $(TARGET) test_display test_controls test_lm_layer plugin/libhmiaad.so plugin/plugin_check rhmiapp/libNbtAad.so wfd_probe
+	rm -f $(OBJS) $(OBJS:.o=.d) $(TARGET) test_display test_controls test_lm_layer plugin/libhmiaad.so plugin/plugin_check rhmiapp/libNbtAad.so wfd_probe pf_aa
 
 # osdprobe: standalone check that this unit lets us own an LM surface for our own window.
 osdprobe: tools/osdprobe.cpp
 	$(CXX) $(CXXFLAGS) -o $@ tools/osdprobe.cpp -L./lib -lscreen -lang-c++
+
+# osd1281probe: can the volume pill be its own LayerManager surface (window id "1281") next to 1280?
+osd1281probe: tools/osd1281probe.cpp
+	$(CXX) $(CXXFLAGS) -o $@ tools/osd1281probe.cpp -L./lib -lscreen -lang-c++
 
 # lmrestore: put screen 0's layer render order back after an experiment cleared it.
 lmrestore: tools/lmrestore.cpp

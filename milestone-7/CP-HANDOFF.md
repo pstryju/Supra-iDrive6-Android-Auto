@@ -1,5 +1,11 @@
 # Restoring the native CarPlay layer after Android Auto
 
+Current behavior after the 2026-11-15 merge: upstream uses AA's own surface
+1282 by default. The layer capture/restore mechanism described below now runs
+only with explicit `NBT_AA_SURFACE=1280`, including RHMI crash recovery.
+For the default path, use the upstream CarPlay compatibility setting and flow;
+the old shared-layer fix is not applied. See [merge review](UPSTREAM-MERGE-2026-11-15.md).
+
 After AA has been used, CarPlay's enter/exit animation can move diagonally.
 A full head-unit restart restores the normal horizontal animation until AA
 is used again. This also occurs with the original factory widget resources.

@@ -1,2 +1,4 @@
 # QNX /bin/sh cannot execute Windows CRLF scripts.
 *.sh text eol=lf
+# This byte-exact transcript intentionally includes its final separator line.
+milestone-7/tests/fixtures/j29_golden.txt text eol=lf whitespace=-blank-at-eof

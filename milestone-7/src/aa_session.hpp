@@ -9,6 +9,7 @@
 #include <map>
 #include <pthread.h>
 #include "aa_cryptor.hpp"
+#include "aa_sensor_msg.hpp"
 #include "audio/audio_acks.hpp"
 #include "sdr_builder.hpp"
 #include "touch_types.hpp"
@@ -16,7 +17,8 @@
 namespace nbt {
 
 typedef void (*SessionEndedCallback)(void* user_data);
-typedef void (*VideoFrameCallback)(uint32_t frame_index, const uint8_t* nal_data, size_t nal_len, uint64_t pts, void* user_data);
+typedef void (*VideoFrameCallback)(uint32_t frame_index, std::vector<uint8_t>& frame_data, size_t data_offset,
+                                   size_t data_len, uint64_t pts, void* user_data);
 typedef void (*CodecConfigCallback)(const uint8_t* config_data, size_t config_len, void* user_data);
 // Android Auto PCM (ch 8 speech / ch 9 media / ch 16 system audio, message 0x0000 = 8-byte PTS + PCM) and stream state.
 typedef void (*AudioFrameCallback)(uint8_t channel, const uint8_t* pcm, size_t pcm_len, uint64_t pts, void* user_data);
@@ -31,6 +33,9 @@ typedef void (*MicRequestCallback)(bool open, void* user_data);
 // Navigation status channel (ch 10, messages 0x8000 and up): the message id and its protobuf body (after the 2-byte
 // message id). Session thread: copy what you need and return, never block.
 typedef void (*NavStatusCallback)(uint16_t msg_id, const uint8_t* body, size_t len, void* user_data);
+// Media playback channel (ch 12: 0x8001 status, 0x8003 metadata, anything else the phone sends there): the message id and
+// its protobuf body (after the 2-byte message id). Session thread: copy what you need and return, never block.
+typedef void (*MediaStatusCallback)(uint16_t msg_id, const uint8_t* body, size_t len, void* user_data);
 
 class AASession {
 public:
@@ -47,7 +52,19 @@ public:
     void setVideoFocusCallback(VideoFocusCallback cb, void* user_data = NULL);
     void setMicRequestCallback(MicRequestCallback cb, void* user_data = NULL);
     void setNavStatusCallback(NavStatusCallback cb, void* user_data = NULL);
+    void setMediaStatusCallback(MediaStatusCallback cb, void* user_data = NULL);
     bool isActive() const { return isRunning(); }   // true from start() until the session ended or stop()
+    // How the phone behaved in the session. Written by the session thread: read it in the session-ended callback.
+    enum Outcome {
+        kEstablished,   // a frame from the phone was decrypted
+        kNoAnswer,      // nothing decrypted, and no encrypted frame either: silent, or the handshake never finished
+        kStale          // only encrypted frames we can't decrypt: the phone is still in an earlier session
+    };
+    Outcome outcome() const { return decrypted_any_ ? kEstablished : undecrypted_ ? kStale : kNoAnswer; }
+    // The daemon is stopping: asks the phone to end the session (ByeByeRequest, sent by the session thread) and waits
+    // up to wait_ms for its answer, which ends the session. true: the session has ended. Thread-safe. Call it while
+    // the connection is still up. Before the TLS handshake has finished nothing can be sent, and it just waits.
+    bool byeAndWait(uint32_t wait_ms);
     // Touch forwarding (default on, NBT_TOUCH_FWD=0 disables): thread-safe, called from the touch thread.
     // Events are queued and sent by the session thread.
     void postTouchEvent(const TouchEventOut& ev);
@@ -62,6 +79,24 @@ public:
     // sent to the phone as a NIGHT_MODE sensor event once it has started that sensor. NBT_NIGHT_MODE=0/1 overrides.
     // Thread-safe.
     void postNightMode(bool night);
+    // The newest position, about once a second: sent to the phone as a LOCATION (sensor 1) event once it has started that
+    // sensor, unless older than kLocationMaxAgeMs by then. Thread-safe.
+    void postCarLocation(const LocationFix& fix);
+    // The newest satellite count. The session sends it as a GPS_SATELLITE (sensor 21) event about once a second once the
+    // phone has started that sensor, whether or not anything was posted: with nothing recent the count is 0. Thread-safe.
+    void postCarSatellites(const SatelliteStatus& status);
+    // The newest heading, degrees * 1e6, clockwise from north: sent to the phone as a COMPASS (sensor 2) event once it has
+    // started that sensor, and repeated if nothing new comes (kCompassRepeatMs). It has no age limit: the car's value stays
+    // true while the car stands still, and how often the car sends it then is not known yet. Thread-safe.
+    void postCarCompass(int32_t bearing_e6);
+    // The newest wheel speed: sent to the phone as a CAR_SPEED (sensor 3) event once it has started that sensor, unless
+    // carSpeedSendable() says no by then. While the newest is 0 the session repeats it on a timer. Thread-safe.
+    void postCarSpeed(const CarSpeedSample& speed);
+    // The gear (AaGear) and the parking brake, when they change: sent to the phone as GEAR (sensor 8) and PARKING_BRAKE
+    // (sensor 7) events once it has started that sensor, and the newest again whenever it starts one. The car only reports
+    // changes, so these have no age limit and are kept across sessions. Thread-safe.
+    void postCarGear(int aaGear);
+    void postCarParkingBrake(bool on);
     // Car microphone PCM (16 kHz mono S16LE) for the phone. Thread-safe (capture thread); queued and sent on
     // ch 14 by the session thread while the phone has the mic open, dropped otherwise.
     void postMicData(const uint8_t* pcm, size_t len);
@@ -88,6 +123,8 @@ private:
 
     bool sendFrame(uint8_t channel, uint8_t flags, const uint8_t* payload, size_t length);
     bool sendAll(const uint8_t* data, size_t length);
+    std::vector<uint8_t> send_frame_scratch_;          // session thread: framed socket output, retains peak capacity
+    std::vector<uint8_t> mic_message_scratch_;         // session thread: timestamped PCM plaintext
     bool sendSslHandshake(const std::vector<uint8_t>& tls_bytes);
     bool sendAuthComplete();
     bool sendServiceDiscoveryResponse();
@@ -98,6 +135,8 @@ private:
     // sinks send it; 0 = none (video).
     bool sendAvMediaAck(uint8_t channel, uint64_t rx_wall_ns = 0);
     bool sendAudioFocusResponse(uint8_t focus_state);
+    bool sendByeRequest();
+    bool pending_bye_;                             // guarded by touch_mutex_: send a ByeByeRequest on next drain
     bool readExact(uint8_t* buffer, size_t length);
     static uint32_t rxTimeoutMs();
     bool isRunning() const;
@@ -115,19 +154,67 @@ private:
     int night_state_;                              // guarded by touch_mutex_: -1 unknown, 0 day, 1 night (car)
     bool night_started_;                           // guarded by touch_mutex_: phone started sensor 10 this session
     bool pending_night_;                           // guarded by touch_mutex_: send a NIGHT_MODE event on next drain
+    LocationFix car_fix_;                          // guarded by touch_mutex_: latest position
+    bool have_fix_;                                // guarded by touch_mutex_: car_fix_ is set (kept across sessions, age-checked)
+    bool location_started_;                        // guarded by touch_mutex_: phone started sensor 1 this session
+    bool pending_location_;                        // guarded by touch_mutex_: send a LOCATION event on next drain
+    uint32_t location_sent_;                       // session thread: LOCATION events this session
+    SatelliteStatus car_satellites_;               // guarded by touch_mutex_: latest count
+    bool have_satellites_;                         // guarded by touch_mutex_: car_satellites_ is set (kept across sessions, age-checked)
+    bool satellites_started_;                      // session thread: phone started sensor 21 this session
+    uint32_t satellites_sent_;                     // session thread: GPS_SATELLITE events this session
+    uint32_t satellites_last_ms_;                  // session thread: when the last one went out
+    uint32_t satellites_last_used_;                // session thread: the count it carried
+    void drainSatellites();                        // session thread: send GPS_SATELLITE when one is due
+    int32_t car_bearing_e6_;                       // guarded by touch_mutex_: latest heading
+    bool have_compass_;                            // guarded by touch_mutex_: car_bearing_e6_ is set (kept across sessions)
+    bool compass_started_;                         // guarded by touch_mutex_: phone started sensor 2 this session
+    bool pending_compass_;                         // guarded by touch_mutex_: send a COMPASS event on next drain
+    uint32_t compass_sent_;                        // session thread: COMPASS events this session
+    uint32_t compass_last_ms_;                     // session thread: when the last one went out
+    bool compassRunning();                         // the phone started sensor 2 and there is a heading to send
+    void drainCompass();                           // session thread: repeat COMPASS when one is due
+    CarSpeedSample car_speed_;                     // guarded by touch_mutex_: latest speed
+    bool have_speed_;                              // guarded by touch_mutex_: car_speed_ is set (kept across sessions)
+    bool speed_started_;                           // guarded by touch_mutex_: phone started sensor 3 this session
+    bool pending_speed_;                           // guarded by touch_mutex_: send a CAR_SPEED event on next drain
+    uint32_t speed_sent_;                          // session thread: CAR_SPEED events this session
+    uint32_t speed_last_ms_;                       // session thread: when the last one went out
+    bool speed_last_zero_;                         // session thread: it carried 0, so another is due on the timer
+    void drainSpeed();                             // session thread: repeat a CAR_SPEED of 0 when one is due
+    // A state sensor: gear or parking brake. Guarded by touch_mutex_, apart from sent.
+    struct CarState {
+        int value;                                 // the newest
+        bool have;                                 // value is set (kept across sessions)
+        bool started;                              // phone started this sensor this session
+        bool pending;                              // send an event on next drain
+        uint32_t sent;                             // session thread: events this session
+        CarState() : value(0), have(false), started(false), pending(false), sent(0) {}
+    };
+    CarState gear_;
+    CarState parking_brake_;
+    void postCarState(CarState& state, int value);
+    void startCarState(CarState& state);           // session thread: the phone started this sensor
+    void resetCarState(CarState& state);           // with touch_mutex_ held: a session starts or ends, nothing is started
+    bool takeCarStatePending(CarState& state);     // with touch_mutex_ held: an event is due, and now it is not
+    void drainPeriodic();                          // session thread: everything that is due on time, whatever woke it
+    uint32_t periodicTickMs();                     // session thread: how long select may sleep before something is due
+    uint32_t last_rx_ms_;                          // session thread: when the last byte from the phone arrived
     VideoFocusCallback focus_cb_;
     void* focus_user_data_;
     MicRequestCallback mic_cb_;
     void* mic_user_data_;
     NavStatusCallback nav_cb_;
     void* nav_user_data_;
+    MediaStatusCallback media_cb_;
+    void* media_user_data_;
     bool mic_open_;                                // guarded by touch_mutex_
     std::vector<std::vector<uint8_t> > mic_queue_; // guarded by touch_mutex_
     uint32_t mic_sent_;                            // session thread
     bool sendMicFrame(const std::vector<uint8_t>& pcm);   // session thread only
     bool sendMicOpenResponse(uint8_t channel);            // session thread only
     bool sendBindingResponse(uint8_t channel);
-    // Sensor channel (ch 1): answer SensorStartRequest and publish night mode / driving status.
+    // Sensor channel (ch 1): answer SensorStartRequest and publish night mode / driving status / location / satellites.
     bool sendSensorStartResponse(uint8_t channel, bool ok);
     bool sendSensorEvent(uint32_t sensor_type);
     std::vector<TouchEventOut> touch_queue_;
@@ -183,6 +270,8 @@ private:
     uint64_t rx_seq_next_;
     bool rx_seq_known_;
     uint32_t rx_records_;
+    bool decrypted_any_;       // session thread: see outcome()
+    uint32_t undecrypted_;     // session thread: frames in a row that failed to decrypt (0 again after one that did)
 
     // The last frames from the phone (session thread), printed when the phone goes silent.
     struct RxNote { double t; uint8_t channel; uint8_t flags; uint16_t length; uint16_t msg_id; };

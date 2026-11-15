@@ -19,7 +19,7 @@
 //
 // Off switch: touch /opt/aa/menu.disable (or remove /opt/aa/nbt-aad), then reboot.
 // Optional /opt/aa/menu.cfg lines: text=0x.. icon=0x.. focus=0x.. order=0x.. (resource handles / ids).
-// Optional /opt/aa/nbt-aad.env: one NAME=value per line; absent settings use daemon defaults.
+// Optional /opt/aa/nbt-aad.env: one NAME=value per line for the daemon (without it the daemon's defaults apply).
 // Logs: /dev/shmem/nbt-aad-plugin.log (+ slog major 0x4e41), daemon output appends to /dev/shmem/nbt-aad.log.
 #include "plugin_abi.hpp"
 #include "hmi_services.hpp"
