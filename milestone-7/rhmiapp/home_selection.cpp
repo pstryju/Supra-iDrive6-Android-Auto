@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "home_selection.hpp"
+#include "../src/nbt_paths.hpp"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -55,7 +56,7 @@ bool realCarplayAvailable() {
 
 int onWidgetSignal(void*, const void* params) {
     if (!s_active || !s_selected || !params || realCarplayAvailable() ||
-        access("/opt/aa/home-shortcut.enable", F_OK) != 0 ||
+        !nbt::flagSet("home-shortcut.enable") ||
         access("/dev/shmem/nbt-aad-home-probe", F_OK) == 0) return 0;
     const void* variant = reinterpret_cast<GetParameter>(0x018b70bcu)(params, s_parameterId);
     if (!variant) return 0;

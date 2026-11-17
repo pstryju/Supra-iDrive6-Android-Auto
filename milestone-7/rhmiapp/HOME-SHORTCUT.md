@@ -13,6 +13,14 @@ continues to work independently.
 
 ## Build, install and enable
 
+Since the 2026-11-17 merge, the enable flag follows upstream's `nbt_paths`:
+`home-shortcut.enable` is accepted in the selected app or data directory.
+Hand installs still use `/opt/aa` and `/var/opt/aa`. For an NBTApps install,
+the directories are `/var/opt/nbtapp/apps/com.github.sq00ky.android-auto` and
+`/var/opt/nbtapp/data/com.github.sq00ky.android-auto`. The manual installer
+continues to enable the hand-installed shortcut. Package installation does not
+automatically opt into this firmware-profiled local extension.
+
 ```powershell
 .\tools\build-all.ps1
 .\build\deploy-evo.ps1

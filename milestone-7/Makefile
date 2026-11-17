@@ -21,6 +21,7 @@ SRCS = src/main.cpp \
        src/audio/config.cpp \
        src/audio/bt_audio.cpp \
        src/audio/speech_out.cpp \
+       src/audio/speech_focus.cpp \
        src/audio/mic_uplink.cpp \
        src/audio/a2i_stream.cpp \
        src/audio/audio_route.cpp \
@@ -114,7 +115,7 @@ rhmiapp: rhmiapp/libNbtAad.so
 
 RHMI_SRCS = rhmiapp/nbt_aad_app.cpp rhmiapp/home_shortcut.cpp rhmiapp/home_visibility.cpp rhmiapp/home_selection.cpp
 
-rhmiapp/libNbtAad.so: $(RHMI_SRCS) rhmiapp/home_shortcut.hpp rhmiapp/home_visibility.hpp rhmiapp/home_selection.hpp src/lm_layer.hpp src/lm_geometry.hpp
+rhmiapp/libNbtAad.so: $(RHMI_SRCS) rhmiapp/home_shortcut.hpp rhmiapp/home_visibility.hpp rhmiapp/home_selection.hpp rhmiapp/settings_watch.hpp src/nbt_paths.hpp src/lm_layer.hpp src/lm_geometry.hpp
 	@echo [BUILD] PluginApp $@
 	$(PLUGIN_CXX) $(PLUGIN_CXXFLAGS) -shared -Wl,-soname,libNbtAad.so -o $@ $(RHMI_SRCS) $(RHMI_LIBS) -Wl,--allow-shlib-undefined -lang-c++
 	@echo [DONE] Built $@ - install with NbtAad.manifest, NbtAad.xml, NbtAad_ALL_*.zip into Plugins/NbtAad

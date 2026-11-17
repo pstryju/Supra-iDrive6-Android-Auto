@@ -4,6 +4,7 @@
 #include "home_shortcut.hpp"
 #include "home_visibility.hpp"
 #include "home_selection.hpp"
+#include "../src/nbt_paths.hpp"
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -21,7 +22,7 @@ namespace nbt { namespace home {
 #ifdef __QNX__
 extern "C" void nbtAadHomePinAnchor() {}
 namespace {
-const char* const kEnable = "/opt/aa/home-shortcut.enable";
+const char* const kEnable = "home-shortcut.enable";
 const char* const kProbe = "/dev/shmem/nbt-aad-home-probe";
 const char* const kExecutable = "/opt/hmi/ID5/bin/HmiMain3D";
 const char* const kText = "/opt/hmi/ID5/data/ro/Plugins/NbtAad/home-label.txt";
@@ -403,7 +404,7 @@ bool resources() {
 
 int selected(void*, int) {
     pthread_mutex_lock(&s_mutex);
-    if (!s_stopping && s_connected && access(kEnable, F_OK) == 0) s_selected = true;
+    if (!s_stopping && s_connected && nbt::flagSet(kEnable)) s_selected = true;
     pthread_mutex_unlock(&s_mutex);
     return 0;
 }
@@ -470,7 +471,7 @@ void onTimer(void*, unsigned, unsigned, unsigned) {
     pthread_mutex_lock(&s_mutex);
     const bool stopping = s_stopping;
     const bool probeOnly = access(kProbe, F_OK) == 0;
-    const bool want = !stopping && !probeOnly && s_connected && access(kEnable, F_OK) == 0;
+    const bool want = !stopping && !probeOnly && s_connected && nbt::flagSet(kEnable);
     pthread_mutex_unlock(&s_mutex);
     const bool nativeVisibility = updateNativeVisibility(s_uiFactory, s_variantServer,
         s_carplayService, want, probeOnly, stopping, s_log);
@@ -512,10 +513,10 @@ bool poll(bool connected) {
     pthread_mutex_lock(&s_mutex);
     s_connected = connected;
     const bool probeOnly = access(kProbe, F_OK) == 0;
-    const bool open = s_selected && connected && !s_stopping && !probeOnly && access(kEnable, F_OK) == 0;
+    const bool open = s_selected && connected && !s_stopping && !probeOnly && nbt::flagSet(kEnable);
     s_selected = false;
     pthread_mutex_unlock(&s_mutex);
-    if (!s_scheduled && !s_rejected && (probeOnly || (connected && access(kEnable, F_OK) == 0))) {
+    if (!s_scheduled && !s_rejected && (probeOnly || (connected && nbt::flagSet(kEnable)))) {
         if (!s_dispatcherAttempts) log(probeOnly ? "[Home] read-only native comparison requested; AA connection not required" :
             "[Home] enable flag detected while connected; checking native shortcut prerequisites");
         if (!profileMatches() || !symbols()) {
