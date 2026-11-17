@@ -1,4 +1,23 @@
-# Budowanie Milestone 7 na Windows
+# Milestone 7: kompilacja, testy i instalacja
+
+Instrukcja dla brancha `develop` i Windows PowerShell. Komendy instalacji
+oznaczone jako QNX wykonuj jako root na `hu-omap`.
+
+## Katalog projektu i Docker
+
+Na poczatku sesji PowerShell:
+
+```powershell
+Set-Location 'C:\Users\pawel\Developer\Supra-iDrive6-Android-Auto'
+$repoPath = (Get-Location).Path
+$dockerExe = Join-Path $env:LOCALAPPDATA 'Programs\DockerDesktop\resources\bin\docker.exe'
+& $dockerExe info --format '{{.OSType}}'
+```
+
+Oczekiwany typ kontenerow to `linux`. Dalsze komendy zakladaja ten katalog
+roboczy; testy kontenerowe korzystaja z powyzszych zmiennych.
+
+## Srodowisko QNX
 
 Wymagane: dzialajacy Docker Desktop (Linux containers), obraz `qnx650-sdk`
 i licencja w `../qnx650-docker/.local-qnx/config/license/licenses`.
@@ -17,16 +36,21 @@ Istniejaca licencja jest przenoszona razem ze srodowiskiem; nie rejestruj jej
 ponownie. Skrypty budowania aplikacji domyslnie szukaja repo QNX obok tego
 repozytorium. Inna lokalizacje podasz przez `-QnxDirectory`.
 
-Pelny build:
+## Pelna kompilacja i paczka instalacyjna
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Users\pawel\Developer\Supra-iDrive6-Android-Auto\tools\build-all.ps1"
 ```
 
+Skrypt buduje daemon, plugin HMI i narzedzia oraz regeneruje teksty i obrazy.
+Uzywaj go po zmianach interfejsu, zasobow i przed instalacja kompletnej wersji.
+Sam build nie uruchamia testow ani nie instaluje niczego w aucie.
+
 Domyslny katalog wynikowy to `build` w katalogu repozytorium:
 
 ```text
 build/
+  deploy-evo.ps1
   install.sh
   nbt-aad
   libNbtAad.so
@@ -43,17 +67,89 @@ build/
   tools/
     test_display
     test_controls
+    test_lm_layer
+    wfd_probe
+    pf_aa
   legacy/
     libhmiaad.so
     plugin_check
     NbtAadPlugin.xml
 ```
 
+## Kompilacja samego daemona
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\build-nbt-aad.ps1
+```
+
+Aktualizuje tylko `build/nbt-aad`. Pozostale pliki, w tym `SHA256SUMS.txt`
+i `build-info.json`, pozostaja z poprzedniego pelnego buildu. Po zmianie
+pluginu, XML, tekstow lub grafik oraz przed przygotowaniem kompletnej paczki
+wykonaj pelny build.
+
+## Pelne testy C++ i protokolu na Linuxie w Dockerze
+
+Uzywamy obrazu `nbt-host-tests-full`. Nie wymaga licencji QNX ani auta.
+Zawiera g++, OpenSSL, Pythona, protoc, toolchain 32-bit i ThreadSanitizer.
+
+```powershell
+& $dockerExe image inspect nbt-host-tests-full --format '{{.Id}}'
+& $dockerExe run --rm --network none --security-opt seccomp=unconfined `
+    --mount "type=bind,source=$repoPath,target=/repo,readonly" `
+    nbt-host-tests-full sh -c 'cp -R /repo/milestone-7 /tmp/tests && cd /tmp/tests && sh /repo/tools/test-host.sh -j4'
+if ($LASTEXITCODE -ne 0) { throw 'Testy regresji nie przeszly.' }
+```
+
+Poprawny koniec to `[CHECK] all host tests passed`. Sprawdz takze linie
+`[SKIP]`: brak protoc albo toolchaina 32-bit moze pominac odpowiednie kontrole.
+Kontener kopiuje zrodla na swoj dysk; repo jest tylko do odczytu. Siec jest
+wylaczona, a testy uzywaja lokalnych atrap uslug. `seccomp=unconfined` jest
+potrzebne dla uzywanego przez ThreadSanitizer `setarch -R`.
+
+Jeden wybrany test, np. skladanie fragmentow AA:
+
+```powershell
+& $dockerExe run --rm --network none `
+    --mount "type=bind,source=$repoPath,target=/repo,readonly" `
+    nbt-host-tests-full sh -c 'cp -R /repo/milestone-7 /tmp/tests && cd /tmp/tests && make -C tests run-test_session_fragments'
+if ($LASTEXITCODE -ne 0) { throw 'Test nie przeszedl.' }
+```
+
+Nazwa targetu to `run-` + nazwa testu z `milestone-7/tests/Makefile`.
+
+### Odtworzenie obrazu testowego, gdy go brakuje
+
+Jednorazowo; wymaga internetu. Przygotowuje obraz Linux amd64 dla obecnego
+Windows/Docker Desktop, niezalezny od obrazu SDK QNX:
+
+```powershell
+@'
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends g++ g++-multilib make libssl-dev python3 protobuf-compiler util-linux && rm -rf /var/lib/apt/lists/*
+'@ | & $dockerExe build --platform linux/amd64 -t nbt-host-tests-full -
+if ($LASTEXITCODE -ne 0) { throw 'Budowa obrazu testowego nie powiodla sie.' }
+```
+
+## Testy narzedzi HMI w Node.js
+
+```powershell
+$env:NBT_HMI_DIR = 'C:/Users/pawel/evo/opt/hmi/ID5'
+$env:NBT_HMI_DATA = 'C:/Users/pawel/evo/opt/hmi/ID5/data/ro'
+node --test tools/tests/*.test.mjs
+if ($LASTEXITCODE -ne 0) { throw 'Testy narzedzi HMI nie przeszly.' }
+```
+
+Zmienne wskazuja lokalna kopie plikow Evo. Bez nich testy zalezne od firmware
+sa pomijane. Te testy nie lacza sie z autem.
+
+## Instalacja z pendrive
+
 Do aktualnej instalacji potrzebne jest szesc plikow aplikacji i install.sh.
 Skopiuj caly katalog build na USB i na hu-omap jako root wykonaj:
 
 ```sh
 sh /mnt/umass00100t12/build/install.sh
+mount -o remount ro /fs/sda0
 ```
 
 Podstaw rzeczywisty punkt montowania pendrive. Install.sh moze tez lezec
@@ -62,6 +158,9 @@ katalog z plikami; wzgledne sciezki sa wzgledem katalogu install.sh.
 Instalator zachowuje kopie *.old-<PID>, wymaga restartu po DONE i zachowuje
 istniejaca konfiguracje. Uzywa mount, mkdir, cp, chmod, mv i polecen powloki.
 Nie sprawdza sum ani nie wycofuje calej instalacji po bledzie pozniejszego pliku.
+Sam install.sh przelacza partycje na rw; w instalacji USB przywroc ro powyzsza
+komenda, rowniez po bledzie. Po udanej instalacji zrestartuj Evo przed
+uruchomieniem Android Auto.
 
 Alternatywne XML sa kopiowane pod wlasnymi nazwami, bez ich aktywowania.
 Pliki home-label.txt (jesli jest w danej rewizji zrodel) i home-icon.png sa
@@ -73,18 +172,24 @@ Narzedzia mozna opcjonalnie zainstalowac do /opt/aa/tools:
 
 ```sh
 sh /mnt/umass00100t12/build/install.sh --with-tools
+mount -o remount ro /fs/sda0
 ```
+
+`--with-tools` instaluje `test_display` i `test_controls`. Pozostale narzedzia
+w `build/tools` sa artefaktami do osobnych prob i nie sa automatycznie instalowane.
 
 Starszy plugin z legacy/ oraz metadane buildu i sumy kontrolne pozostaja na USB.
 Skrypt nie uruchamia narzedzi testowych.
 Build nie wykonuje zadnych operacji na samochodzie.
 
-Wysylanie i instalacja przez SSH z Windows (bez pendrive):
+## Wysylanie i instalacja przez SSH z Windows
 
 ```powershell
-.\build\deploy-evo.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build\deploy-evo.ps1
 # Inny adres lub klucz SSH:
-.\build\deploy-evo.ps1 -EvoHost 169.254.199.119 -IdentityFile C:\sciezka\id_rsa
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build\deploy-evo.ps1 -EvoHost 169.254.199.119 -IdentityFile C:\sciezka\id_rsa
+# Z podstawowymi narzedziami diagnostycznymi:
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build\deploy-evo.ps1 -WithTools
 ```
 
 Domyslny cel to root@169.254.199.119:22. Skrypt zawiera domyslne haslo Evo
@@ -107,6 +212,20 @@ Etapy i wyjscie polecen sa zapisywane lokalnie w build/deploy-evo.log.
 Po sukcesie usuwa przeslane pliki tymczasowe; po bledzie zostawia je do analizy.
 Nie restartuje Evo automatycznie. Po sukcesie wykonaj restart recznie.
 Kazdy pelny build dolacza aktualny deploy-evo.ps1 do build i listy SHA256.
+
+Podglad ostatnich linii logu instalacji:
+
+```powershell
+Get-Content .\build\deploy-evo.log -Tail 60
+```
+
+Zwykla sesja SSH, np. do pierwszej akceptacji klucza hosta:
+
+```powershell
+ssh -o HostKeyAlgorithms=+ssh-rsa -o MACs=+hmac-sha1 root@169.254.199.119
+```
+
+## Szczegoly i parametry buildu
 
 Skrypt zawsze wykonuje `make -B all`, a zasoby regeneruje przez
 `milestone-7/rhmiapp/make_db.py` w osobnym obrazie `python:3.12-slim`.
