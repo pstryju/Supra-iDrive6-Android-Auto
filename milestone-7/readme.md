@@ -18,6 +18,28 @@ companion app, developer mode, or "Start head unit server". iDrive's own binarie
 > hard key), the check happens the next time the main page shows. A running phone session drops and reconnects.
 > `nbt-aad.env` edits are not watched. `NBT_SETTINGS_RESTART=0` turns it off. App log: `settings changed (...) ->
 > restarting nbt-aad`. Confirmed on the J29: three restarts, phone back on wireless Android Auto in 4.5-6 s each.
+>
+> **v1.9.94-wfdssid: the Wi-Fi Direct group name from the car's connection manager.** In DIRECT mode, when the
+> head unit's files, `ifconfig` and mwud give no group name (Y24073J: no ssid line, mwud refuses with errno 261),
+> nbt-aad asks the car's connection manager for its stored group (`getPersistedGroupList`, `DIRECT-xx-<name>`) and
+> offers that, also with the car's own `WFDPass.conf` (before, only the own-passphrase path asked it). Asked again at
+> most every 30 s until it answers, then kept. The "wireless Android Auto is unavailable" line now says what is
+> missing: the passphrase, the group name, or both. `NBT_WFD_SSID` still pins a name.
+>
+> **v1.9.93-wfdpass3 / rhmiapp-69-wfdpass (test build): Use WiFi Direct Network (own password).** Not every car has
+> a usable `/var/opt/conn/WFDPass.conf`, and the group's passphrase cannot be read anywhere else. With **Use WiFi
+> Direct Network (own password)** ticked (or `NBT_ALT_WIFI=DIRECT`) and no usable `WFDPass.conf` (missing, empty or
+> not decodable), nbt-aad sets the passphrase itself through the car's own connection manager
+> (`Wlan_ConnMngr_WFD_disable`, then `Wlan_ConnMngr_WFD_enable` with the car's own group name and our passphrase) and
+> offers the phone exactly that. The group name stays the car's (`DIRECT-03-<brand><last5>`, read from the connection
+> manager; the car refuses any other name). The passphrase is random, generated once and kept in
+> `/var/opt/aa/wfd-own-pass` (`NBT_WFD_PASS` pins one; 8..63 characters, no quotes, `;`, `\` or braces). The car's
+> `WFDPass.conf` is left alone, and a reboot gives the car its own group back until nbt-aad starts again. A car with a
+> usable `WFDPass.conf` is left alone and offered that passphrase as before. `NBT_WFD_OWN_PASS`: unset/`auto` = only
+> without a usable file, `1` = always (to test it on a car that has the file; stops after 3 failed tries there),
+> `0` = never. A watch (`NBT_WFD_WATCH_S`, default 20 s, `0` = off) logs whether the car takes the group back
+> (Wi-Fi Direct off, the group set up again, another name, a rewritten `WFDPass.conf`) and then sets ours again before
+> the next phone link, never during a session. Log: `[WfdOwn] ...` lines.
 
 > **v1.9.64-navset: navigation settings on the Settings page.** The cluster/HUD checkbox is now **Show navigation in
 > HUD/gauge cluster** (same flag file, `/var/opt/aa/kombi-nav`). A new **Show directions at any distance** checkbox
