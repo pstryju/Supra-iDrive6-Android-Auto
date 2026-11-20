@@ -69,13 +69,15 @@
 #include "home_shortcut.hpp"
 #include "entry_key.hpp"
 #include "settings_watch.hpp"   // restart after a Settings change (rhmiapp-68)
+#include "../src/favourite_colour.hpp"
+#include <vector>
 #ifdef __QNX__
 #include <sys/slog.h>
 #include <sys/slogcodes.h>
 #include <string>
 #endif
 
-#define NBT_AAD_APP_VERSION "rhmiapp-69-develop-wfdpass (" __DATE__ " " __TIME__ ")"
+#define NBT_AAD_APP_VERSION "rhmiapp-86-develop-favourite (" __DATE__ " " __TIME__ ")"
 
 extern char** environ;
 
@@ -243,6 +245,24 @@ const unsigned    kActStart       = 21;      // <raAction id="21"/> row "Start A
 const unsigned    kActStop        = 22;      // <raAction id="22"/> row "Force Stop"
 const unsigned    kActRestart     = 23;      // <raAction id="23"/> row "Restart"
 const unsigned    kStartRowModel  = 31;      // textIdModel of the Start row
+// Status wording (rhmiapp-98): the entry row and the Start row say what nbt-aad is doing. Static text ids, because
+// those rows are textIdModels; the daemon's status token picks which one.
+const unsigned    kTextAaDefault    = 320;
+const unsigned    kTextAaConnecting = 321;
+const unsigned    kTextAaConnected  = 322;
+const unsigned    kTextAaWaiting    = 323;
+const unsigned    kTextAaNoWfd      = 324;
+const unsigned    kTextAaNoCarplay  = 325;
+// 326-331: the measured chain (carplay.ini -> wfd0 -> USB), emitted by the daemon as "state|carplay|wfd|usb|transport"
+const unsigned    kTextAaCarplayWifi = 326;
+const unsigned    kTextAaWfd         = 327;
+const unsigned    kTextAaUsbOnly     = 328;
+const unsigned    kTextAaWifiOk      = 329;
+const unsigned    kTextAaUsbOk       = 330;
+const unsigned    kTextAaConnecting2 = 331;
+const unsigned    kTextAaWaitUsb     = 332;
+const unsigned    kTextAaWaitCarplay = 333;
+const unsigned    kTextAaWaitWfd     = 334;
 const unsigned    kTextStart      = 10;      // "Start Android Auto"
 const unsigned    kTextRowConnecting = 13;   // "Connecting..."
 const unsigned    kTextRowOpen    = 14;      // "Open Android Auto"
@@ -292,6 +312,22 @@ const long        kAutostartDelayS = 15;
 // ActiveSeating intro (libActiveSeating StateTutorial::startWidgetInit: DataTableBase(&map, 1), map[0] = TextID(0x58),
 // updateModel(274, table); state property 24 = 3). Plain labels / Richtext labels are one row, cut at ~34 characters.
 const unsigned    kAboutModel      = 37;
+// Gauge cluster type (rhmiapp-82): three radio buttons, BMW's own pattern (SecurityMenu.xml:1159). The
+// choice is one word in /var/opt/aa/cluster; nbt-aad reads it when NBT_CLUSTER is unset. 6WB has no display
+// driver yet, so it is offered with that stated and the daemon says so rather than quietly doing 6WA's job.
+const char* const kClusterFlag       = "cluster";
+// Car manufacturer choice (rhmiapp-96): /var/opt/aa/vehicle -> the daemon exports NBT_VEHICLE at start, and
+// car_config.hpp then skips carplay.ini. "auto" keeps today's behaviour (carplay.ini decides).
+const char* const kVehicleChoiceFile = "/var/opt/aa/vehicle";
+const char* const kVehicleNames[5]   = { "auto", "bmw", "toyota", "mini", "rollsroyce" };
+const char* const kVehicleLabels[5]  = { "Auto (carplay.ini)", "BMW", "Toyota", "MINI", "Rolls-Royce" };
+const unsigned    kVehicleActions[5] = { 421, 422, 423, 424, 425 };
+const unsigned    kVehicleModels[5]  = { 450, 451, 452, 453, 454 };
+const unsigned    kVehicleState      = 18;
+const unsigned    kStatusModel       = 430;
+std::string g_vehicleAtEntry;
+const unsigned    kClusterModels[3]  = { 401, 402, 403 };
+const char* const kClusterValues[3]  = { "j29", "6wa", "6wb" };
 const unsigned    kAboutText       = 17;
 // "Save logs to USB" checkbox (rhmiapp-10): <checkbox action="26" model="38"> in hmiState 14, flag
 // usblog (nbt::usblog). Off = no log files at all; on = both logs on the first /mnt/umass* stick.
@@ -932,6 +968,7 @@ struct DaemonState {
     int overlay;        // 1 = Android Auto on screen, knob goes to the phone; 2 = same, BACK held (v1.8.26+);
                         // 3 = same, MENU / COM / MEDIA / NAV / MAP just went to the phone (v1.8.29+ / v1.8.34+): re-hold;
                         // 4 = same, another car control in the last 3 s; 5 = same, only the knob turned / pushed (v1.9.19+)
+    bool favouritePeek; // optional fourth field: temporarily reveal the native favourite preview
 };
 
 bool pidAlive(int pid) {
@@ -977,16 +1014,18 @@ DaemonState readDaemonState() {
     strcpy(d.state, "idle");
     d.pid = 0;
     d.overlay = 0;
+    d.favouritePeek = false;
     FILE* f = fopen(kStateFile, "r");
     if (f) {
         char st[24] = "";
-        int pid = 0, ov = 0;
-        int n = fscanf(f, "%23s %d %d", st, &pid, &ov);
+        int pid = 0, ov = 0, favourite = 0;
+        int n = fscanf(f, "%23s %d %d %d", st, &pid, &ov, &favourite);
         fclose(f);
         if (n >= 2 && pidAlive(pid)) {
             strcpy(d.state, st);
             d.pid = pid;
             d.overlay = (n >= 3) ? ov : 0;
+            d.favouritePeek = n >= 4 && favourite == 1;
             return d;
         }
     }
@@ -1002,10 +1041,11 @@ DaemonState readDaemonState() {
 bool g_focusKnown = false;     // a focus notification for our menu arrived at least once
 bool g_menuFocused = false;    // focus notification of hmiState 10 (the menu itself)
 bool g_settingsFocused = false; // focus notification of hmiState 14 (the Settings page under it, rhmiapp-39)
+bool g_colourFocused = false;
 // "The driver is in our own UI" (menu or its Settings page). Used by the hold: coming back to either is not a car
 // screen taking over. g_menuFocused alone stays the answer to "is the menu itself on top", which is what the
 // connected-after-Start return to the main menu tests (a driver reading Settings must not be pulled out of it).
-bool inOurMenu() { return g_menuFocused || g_settingsFocused; }
+bool inOurMenu() { return g_menuFocused || g_settingsFocused || g_colourFocused; }
 bool g_wantHome = false;       // Start was pressed: return to the main menu once the phone is connected
 bool g_entryStart = false;     // the Open Android Auto entry started nbt-aad: show it on connect if our menu is on top
 pid_t g_autostartPid = 0;     // automatic launch waiting for its first projection handoff
@@ -1224,7 +1264,7 @@ bool onAaFocus(void*, const bmw::Parcel& p) {
     // knob does not drive iDrive's main menu under the picture until the next poll.
     if (!f && g_runApp && holdEnabled() && g_holding && !callActive()) {
         DaemonState d = readDaemonState();
-        if (d.pid > 0 && d.overlay == 3) fireHold(g_runApp, "a hard key went to Android Auto (immediate)");
+        if (d.pid > 0 && d.overlay == 3 && !d.favouritePeek) fireHold(g_runApp, "a hard key went to Android Auto (immediate)");
     }
     return true;
 }
@@ -1240,7 +1280,7 @@ bool onAaVisible(void*, const bmw::Parcel& p) {
     // Auto, as with CarPlay: bring it to the front. Not in reverse / park assist / a call.
     if (v && !g_holding && holdEnabled() && !callActive() && g_lastGear != kReverseGear && !pdcOwnsScreen()) {
         DaemonState d = readDaemonState();
-        if (d.pid > 0 && !d.overlay && !strcmp(d.state, "connected")) {
+        if (d.pid > 0 && !d.overlay && !d.favouritePeek && !strcmp(d.state, "connected")) {
             alog("hold: iDrive went back to the Android Auto screen: asking nbt-aad to come to the front");
             g_ow.reset(nowMs());
             sendShow();
@@ -1320,6 +1360,20 @@ void stepAsideForOverlay() {
 
 void serviceHold(bmw::PluginApp* app, const DaemonState& d) {
     if (!holdEnabled()) return;
+    static bool favouriteAside = false;
+    if (d.pid > 0 && d.favouritePeek && !strcmp(d.state, "connected")) {
+        // Suspend focus enforcement while the native strip is shown. v2 keeps AA visible;
+        // remember its actual logical visibility so a genuine exit/camera transition is still handled.
+        g_prevOverlay = d.overlay ? 1 : 0;
+        favouriteAside = true;
+        return;
+    }
+    if (favouriteAside) {
+        favouriteAside = false;
+        // Driver navigation or another owner cancelled the peek: remain native, but let BACK/history
+        // re-enter AA through the normal onAaVisible path later. Do not issue a spurious Go Home event.
+        if (!d.overlay) g_holding = false;
+    }
     bool overlay = d.pid > 0 && d.overlay;
     bool rose = overlay && !g_prevOverlay, fell = !overlay && g_prevOverlay;
     g_prevOverlay = overlay ? 1 : 0;
@@ -1766,6 +1820,80 @@ bool g_autostartShown = false;
 
 bool autostartOn() { return nbt::flagSet(kAutostartFlag); }
 
+extern bmw::PluginApp* g_app;      // defined further down the file
+void writeClusterChoice(const char* value) {
+    nbt::makeDataDir();
+    FILE* f = fopen(nbt::dataFile(kClusterFlag).c_str(), "w");
+    if (!f) { alog("cluster: cannot write %s", nbt::dataFile(kClusterFlag).c_str()); return; }
+    fprintf(f, "%s\n", value);
+    fclose(f);
+    alog("cluster: chose %s (applies at the next Start / Restart)", value);
+}
+
+int clusterChoice() {
+    char v[24];
+    if (!nbt::flagText(kClusterFlag, v, sizeof(v))) return -1;
+    for (int i = 0; i < 3; ++i) if (!strcmp(v, kClusterValues[i])) return i;
+    return -1;
+}
+
+void showClusterType(bmw::PluginApp* app) {
+    const int sel = clusterChoice();
+    for (int i = 0; i < 3; ++i) app->updateModel(kClusterModels[i], i == sel);
+    alog("settings: cluster type %s", sel < 0 ? "(unset: NBT_CLUSTER or j29)" : kClusterValues[sel]);
+}
+
+bool onClusterPick(int which) {
+    writeClusterChoice(kClusterValues[which]);
+    if (g_app) showClusterType(g_app);      // the tick must move on the press, not on re-entry
+    return true;
+}
+bool onClusterJ29(void*, const bmw::Parcel&) { return onClusterPick(0); }
+bool onCluster6wa(void*, const bmw::Parcel&) { return onClusterPick(1); }
+bool onCluster6wb(void*, const bmw::Parcel&) { return onClusterPick(2); }
+
+// The stored choice, always a known value ("auto" when the file is missing or odd).
+std::string readVehicleChoice() {
+    FILE* f = fopen(kVehicleChoiceFile, "r");
+    if (!f) return "auto";
+    char v[24] = {0};
+    if (fscanf(f, "%23s", v) != 1) v[0] = 0;
+    fclose(f);
+    for (int i = 0; i < 5; ++i) if (!strcmp(v, kVehicleNames[i])) return std::string(v);
+    return "auto";
+}
+bool writeVehicleChoice(const char* v) {
+    nbt::makeDataDir();
+    const char* next = "/var/opt/aa/vehicle.next";
+    FILE* f = fopen(next, "w");
+    if (!f) { alog("vehicle: cannot save errno=%d", errno); return false; }
+    bool ok = fprintf(f, "%s\n", v) > 0;
+    if (fclose(f) != 0) ok = false;
+    if (ok && rename(next, kVehicleChoiceFile) == 0) return true;
+    unlink(next); alog("vehicle: save failed errno=%d", errno);
+    return false;
+}
+void showVehicleChoice(bmw::PluginApp* app) {
+    if (!app) return;
+    const std::string cur = readVehicleChoice();
+    for (int i = 0; i < 5; ++i) app->updateModel(kVehicleModels[i], cur == kVehicleNames[i]);
+    g_vehicleAtEntry = cur;
+}
+template <int Mode> bool onVehiclePick(void*, const bmw::Parcel&) {
+    if (writeVehicleChoice(kVehicleNames[Mode])) {
+        alog("vehicle choice -> %s (nbt-aad reads it at its next start)", kVehicleNames[Mode]);
+        if (g_app) showVehicleChoice(g_app);
+    }
+    return true;
+}
+bool onVehicleFocus(void*, const bmw::Parcel& p) {
+    bool f = false; p.readBool(f);
+    if (f && g_app) showVehicleChoice(g_app);
+    return true;
+}
+
+// Live status line: the daemon writes a short token with every UI-state record, and this turns it into a sentence.
+// The daemon's own state file decides "not running", so the line cannot claim a session that is not there.
 void showAutostart(bmw::PluginApp* app) {
     bool on = autostartOn();
     app->updateModel(kAutostartModel, on);
@@ -2347,7 +2475,26 @@ void statusRun(void* /*self*/) {
         startDaemonOrShow();
     }
 
-    unsigned want = connecting ? kTextConnecting : kTextDefault;          // the Media/Radio entry row
+    // "state|carplay|wfd|usb|transport", written by the daemon from measured facts. The chain is
+    // carplay.ini -> wfd0 -> USB, so the row names the link that is missing and the setting that fixes it.
+    char rec[72] = {0};
+    { FILE* sf = fopen("/dev/shmem/nbt-aad-status", "r");
+      if (sf) { if (fscanf(sf, "%71s", rec) != 1) rec[0] = 0; fclose(sf); } }
+    char st[24] = {0}, tr[8] = {0};
+    int hasIni = 0, hasWfd = 0, hasUsb = 0;
+    sscanf(rec, "%23[^|]|%d|%d|%d|%7s", st, &hasIni, &hasWfd, &hasUsb, tr);
+    unsigned statusText = kTextAaDefault;
+    if (!strcmp(st, "connected"))       statusText = !strcmp(tr, "usb") ? kTextAaUsbOk : kTextAaWifiOk;
+    else if (!strcmp(st, "connecting")) statusText = kTextAaConnecting2;
+    else if (d.pid > 0) {
+        // Which link the driver should use: the USB-only setting wins, then carplay.ini, then Wi-Fi Direct.
+        // usbAaOn() is the same flag file the daemon reads, so both sides agree without a second channel.
+        if (usbAaOn())        statusText = kTextAaWaitUsb;
+        else if (hasIni)      statusText = kTextAaWaitCarplay;
+        else if (hasWfd)      statusText = kTextAaWaitWfd;
+        else                  statusText = kTextAaUsbOnly;
+    }
+    unsigned want = statusText;                                          // the Media/Radio entry row
     if (want != g_shownText) {
         bmw::TextID text(want);
         app->updateModel(kEntryTextModel, text);
@@ -2356,6 +2503,7 @@ void statusRun(void* /*self*/) {
     }
     if (!fileExists(nbt::appFile("spinner.disable").c_str())) setConnectingAnimation(app, connecting);
     unsigned row = connected ? kTextRowOpen : connecting ? kTextRowConnecting : kTextStart;   // our menu's Start row
+    if (!connected && !connecting && statusText != kTextAaDefault) row = statusText;   // waiting or missing link: say why
     if (row != g_shownRow) {
         bmw::TextID text(row);
         app->updateModel(kStartRowModel, text);
@@ -2496,6 +2644,7 @@ time_t g_setSnapTime = 0;
 void settingsPageEntered() {
     if (g_setSnapPending) return;                        // keep the snapshot of the first visit since the last check
     g_setSnap = nbt::settingsSnapshot(kSettingsFlags, kSettingsFlagCount, &settingFlagSet);
+    if (g_app) showVehicleChoice(g_app);              // remember the manufacturer too, for the restart decision
     g_setSnapPending = true;
     g_setSnapTime = time(NULL);
 }
@@ -2504,7 +2653,12 @@ void settingsBackOnMainPage() {
     if (!g_setSnapPending) return;
     g_setSnapPending = false;
     const std::string now = nbt::settingsSnapshot(kSettingsFlags, kSettingsFlagCount, &settingFlagSet);
-    const std::string diff = nbt::settingsDiff(kSettingsFlags, kSettingsFlagCount, g_setSnap, now);
+    std::string diff = nbt::settingsDiff(kSettingsFlags, kSettingsFlagCount, g_setSnap, now);
+    const std::string vehicleNow = readVehicleChoice();
+    if (!g_vehicleAtEntry.empty() && vehicleNow != g_vehicleAtEntry) {
+        if (!diff.empty()) diff += ", ";
+        diff += "car manufacturer " + g_vehicleAtEntry + " -> " + vehicleNow;
+    }
     DaemonState d = readDaemonState();
     nbt::SettingsRestart r = nbt::settingsRestartDecide(
         !diff.empty(), envFlagOn("NBT_SETTINGS_RESTART", true), d.pid != 0,
@@ -2535,7 +2689,7 @@ bool onMenuFocus(void*, const bmw::Parcel& p) {
     p.readBool(f);
     g_focusKnown = true;
     g_menuFocused = f;
-    if (f) g_settingsFocused = false;   // the menu itself is on top: the Settings page is not (see onSettingsFocus)
+    if (f) { g_settingsFocused = false; g_colourFocused = false; }
     alog("menu state %u focus -> %d", kMenuState, (int)f);
     if (f) g_ow.onOwnState(nbt::OverlayWatch::kMenuState, nowMs());   // iDrive is on our menu (CDS: 50000)
     if (f) settingsBackOnMainPage();                     // back from Settings: restart if a checkbox changed
@@ -2562,6 +2716,22 @@ bool onMenuFocus(void*, const bmw::Parcel& p) {
 // focus notification is used for two things: the twelve checkbox models are refreshed from their flag files every time
 // the page is shown (a flag changed by hand, or a model the HMI dropped, then still shows the truth), and the page
 // counts as "our own UI" for the hold and for the overlay watch.
+// Favourites bar switch (rhmiapp-98): one checkbox on the Settings page, no submenu. It reads
+// "Disable Favorites Bar" and is ticked exactly when the disabled marker exists - the file is the state, the tick
+// only reflects it, the same rule every other row on this page follows.
+void showFavouriteBar(bmw::PluginApp* app) {
+    if (app) app->updateModel(250, fileExists(nbt::kFavouriteDisabledPath));
+}
+bool onFavouriteBarToggle(void*,const bmw::Parcel&) {
+    if(fileExists(nbt::kFavouriteDisabledPath))unlink(nbt::kFavouriteDisabledPath);   // unticked: bar back on
+    else {
+        nbt::makeDataDir();int fd=open(nbt::kFavouriteDisabledPath,O_WRONLY|O_CREAT|O_TRUNC,0666);
+        if(fd>=0)close(fd);else alog("favourites bar: cannot save switch errno=%d",errno);
+    }
+    alog("favourites bar %s", fileExists(nbt::kFavouriteDisabledPath) ? "disabled" : "enabled");
+    if(g_app)showFavouriteBar(g_app);
+    return true;
+}
 bool onSettingsFocus(void*, const bmw::Parcel& p) {
     bool f = false;
     p.readBool(f);
@@ -2569,6 +2739,7 @@ bool onSettingsFocus(void*, const bmw::Parcel& p) {
     g_settingsFocused = f;
     alog("settings state %u focus -> %d", kSettingsState, (int)f);
     if (!f) return true;
+    g_colourFocused=false;
     g_ow.onOwnState(nbt::OverlayWatch::kSettingsState, nowMs());   // iDrive is in our menu, not on a car screen
     settingsPageEntered();                               // checkbox snapshot for the restart on leaving
     if (g_app) {
@@ -2577,6 +2748,7 @@ bool onSettingsFocus(void*, const bmw::Parcel& p) {
         showMenuIdrive(g_app);
         showDriveMode(g_app);
         showKombiNav(g_app);
+        showClusterType(g_app);
         showWarnings(g_app);
         showUsbAa(g_app);
         showPhoneGps(g_app);
@@ -2622,6 +2794,16 @@ bool appOnInit(bmw::PluginApp* self) {
     addAction(self, kActMenuIdrive, &onMenuIdriveToggle);
     addAction(self, kActDriveMode, &onDriveModeToggle);
     addAction(self, kActKombiNav, &onKombiNavToggle);
+    addAction(self, 411, &onClusterJ29);
+    addAction(self, 412, &onCluster6wa);
+    addAction(self, 413, &onCluster6wb);
+    addAction(self, 421, &onVehiclePick<0>); addAction(self, 422, &onVehiclePick<1>);
+    addAction(self, 423, &onVehiclePick<2>); addAction(self, 424, &onVehiclePick<3>);
+    addAction(self, 425, &onVehiclePick<4>);
+    {
+        bmw::ActionDelegate veh; veh.object = self; veh.stub = &onVehicleFocus;
+        self->addHandler(kVehicleState, kHandlerFocus, veh);
+    }
     addAction(self, kActWarnings, &onWarningsToggle);
     addAction(self, kActUsbAa, &onUsbAaToggle);
     addAction(self, kActPhoneGps, &onPhoneGpsToggle);
@@ -2635,6 +2817,7 @@ bool appOnInit(bmw::PluginApp* self) {
     addAction(self, kActPfInstall, &onPfInstallRow);
     addAction(self, kActPfCheck, &onPfCheckRow);
     addAction(self, kActPfUninstall, &onPfUninstallRow);
+    addAction(self,248,&onFavouriteBarToggle);
     g_initTime = time(NULL);
     {
         bmw::ActionDelegate d;

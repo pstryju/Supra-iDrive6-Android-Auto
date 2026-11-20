@@ -48,6 +48,7 @@ set(SOURCES
     src/wireless_setup.cpp
     src/wfd_own.cpp
     src/gcf_client.cpp
+    src/favourite_overlay_daemon.cpp
     src/touch_probe.cpp
     src/dsi_client.cpp
     src/audio/voice_scenario.cpp

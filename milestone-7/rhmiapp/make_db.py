@@ -5,7 +5,7 @@
 import os, zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 LANGS = {"de": "Deutsch", "en-UK": "English (UK)", "en-US": "English (US)", "es-ES": "Espanol", "es-US": "Espanol (US)",
-         "fr-FR": "Francais", "fr-CA": "Francais (CA)", "it": "Italiano", "pt": "Portugues", "ru": "Russian"}
+         "fr-FR": "Francais", "fr-CA": "Francais (CA)", "it": "Italiano", "pt": "Portugues", "ru": "Russian", "pl": "Polski"}
 ABOUT = ("NBT-AAD: native wireless Android Auto\\nDeveloped by nanaisu\\n"
          "Contributors: @houssems, @tom-pryor, @dn00, @sabifa,\\n"
          "@ryanriccio1, @pstryju, @owenashurst, @BobW5, @DreckSoft\\n"
@@ -25,6 +25,11 @@ TEXTS = {1: "Android Auto", 2: "Android Auto: Connecting...",   # 2 = entry text
          46: "Show directions at any distance",       # 45 = Version row/page title, 46 = the "at any distance" box
          47: "Disable logging (performance test)",     # 47 = no-log checkbox (rhmiapp-56); env NBT_NO_LOG wins
          48: "Prompts on car radio (BT, beta)",     # 48 = BT speech checkbox (rhmiapp-66)
+         # 400 / 404-406 = the gauge cluster type row, page title and its three choices.
+         400: "Gauge cluster type",
+         404: "Supra (J29)",
+         405: "F-series (6WA)",
+         406: "6WB (no driver yet)",
          22: "Show iDrive warnings",   # 22 = iDrive warnings checkbox (rhmiapp-32)
          23: "Settings",   # 23 = Settings row (hmiState 10) / page title (hmiState 14), rhmiapp-39
          24: "Android Auto over USB (beta)",   # 24 = USB checkbox on the Settings page (rhmiapp-40)
@@ -38,6 +43,24 @@ TEXTS = {1: "Android Auto", 2: "Android Auto: Connecting...",   # 2 = entry text
          35: "Checking rules...", 36: "Rules in place", 37: "Rules in place, not active", 38: "Rules not in place",
          39: "Removing rules...", 40: "Rules successfully removed", 41: "Packet filter off, as before",
          42: "Done, not active - see log", 43: "Failed - see log",
+         # 320-325 = the entry row and the Start row carry the daemon state (rhmiapp-98).
+         320: "Android Auto",
+         321: "Connecting to the phone...",
+         322: "Connected",
+         323: "Waiting for the phone",
+         324: "Android Auto: no Wi-Fi Direct, use USB",
+         325: "Android Auto: no CarPlay network, using Wi-Fi Direct",
+         326: "Waiting for phone on CarPlay Wi-Fi",
+         327: "No CarPlay: enable WiFi Direct",
+         328: "No CarPlay or WiFi Direct: use USB",
+         329: "Connected over Wi-Fi",
+         330: "Connected over USB",
+         331: "Connecting to the phone...",
+         332: "Waiting for phone over USB",
+         333: "Waiting: CarPlay Wi-Fi",
+         334: "No CarPlay: enable WiFi Direct",
+
+
          44: "CarPlay compatibility",   # 44 = CarPlay compatibility checkbox (rhmiapp-54-cpcompat)
          17: ABOUT}
 # Per-language overrides (ASCII only, like the language names above).
@@ -53,6 +76,9 @@ LANG_TEXTS = {
            13: "Connessione...", 14: "Apri Android Auto", 15: "Avvio automatico", 16: "Informazioni", 23: "Impostazioni", 24: "Android Auto via USB (beta)", 25: "Usa il GPS del telefono", 26: "Usa la rete Wi-Fi Direct (password propria)", 27: "Usa l'audio nativo invece del Bluetooth", 28: "Comandi multimediali del volante LCI", 29: "Installa regole PF", 30: "Verifica regole PF", 31: "Disinstalla regole PF", 32: "Scrittura regole...", 33: "Regole scritte correttamente", 34: "Regole attive", 35: "Verifica regole...", 36: "Regole presenti", 37: "Regole presenti, non attive", 38: "Regole assenti", 39: "Rimozione regole...", 40: "Regole rimosse correttamente", 41: "Filtro disattivato, come prima", 42: "Fatto, non attivo - vedi log", 43: "Errore - vedi log", 44: "Compatibilita CarPlay"},
     "pt": {48: "Avisos pela radio (BT, beta)", 22: "Mostrar avisos do iDrive", 21: "Mostrar navegacao no painel/HUD", 47: "Desativar registo (teste de desempenho)", 45: "Versao", 46: "Indicacoes a qualquer distancia", 20: "Mostrar mudancas de modo de conducao", 19: "A tecla MENU abre o iDrive", 2: "Android Auto: A ligar...", 18: "Guardar registos em USB", 10: "Iniciar Android Auto", 11: "Forcar paragem", 12: "Reiniciar",
            13: "A ligar...", 14: "Abrir Android Auto", 15: "Iniciar automaticamente", 16: "Sobre", 23: "Definicoes", 24: "Android Auto por USB (beta)", 25: "Usar o GPS do telefone", 26: "Usar a rede Wi-Fi Direct (palavra-passe propria)", 27: "Usar audio nativo em vez de Bluetooth", 28: "Controlos multimedia do volante LCI", 29: "Instalar regras PF", 30: "Verificar regras PF", 31: "Desinstalar regras PF", 32: "A escrever regras...", 33: "Regras escritas com sucesso", 34: "Regras ativas", 35: "A verificar regras...", 36: "Regras instaladas", 37: "Regras instaladas, nao ativas", 38: "Regras nao instaladas", 39: "A remover regras...", 40: "Regras removidas com sucesso", 41: "Filtro desligado, como antes", 42: "Feito, nao ativo - ver registo", 43: "Falhou - ver registo", 44: "Compatibilidade CarPlay"},
+    "pl": {48: "Komunikaty głosowe przez radio (BT, beta)", 22: "Pokazuj ostrzeżenia iDrive", 21: "Pokazuj nawigację na zegarach/HUD", 47: "Wyłącz zapis logów (test wydajności)", 45: "Wersja", 46: "Pokazuj wskazówki niezależnie od odległości", 20: "Pokazuj zmiany trybu jazdy", 19: "Przycisk MENU otwiera iDrive", 2: "Android Auto: Łączenie...", 18: "Zapisuj logi na USB", 10: "Uruchom Android Auto", 11: "Wymuś zatrzymanie", 12: "Uruchom ponownie", 1: "Android Auto",
+           13: "Łączenie...", 14: "Otwórz Android Auto", 15: "Uruchamiaj automatycznie", 16: "Informacje", 23: "Ustawienia", 24: "Android Auto przez USB (beta)", 25: "Używaj GPS telefonu", 26: "Używaj sieci Wi-Fi Direct (własne hasło)", 27: "Używaj natywnego audio zamiast Bluetooth", 28: "Przyciski multimedialne kierownicy LCI", 29: "Zainstaluj reguły PF", 30: "Sprawdź reguły PF", 31: "Odinstaluj reguły PF", 32: "Zapisywanie reguł...", 33: "Reguły zapisane pomyślnie", 34: "Reguły aktywne", 35: "Sprawdzanie reguł...", 36: "Reguły zainstalowane", 37: "Reguły zainstalowane, ale nieaktywne", 38: "Brak zainstalowanych reguł", 39: "Usuwanie reguł...", 40: "Reguły usunięte pomyślnie", 41: "Filtr pakietów wyłączony, jak wcześniej", 42: "Gotowe, reguły nieaktywne - sprawdź log", 43: "Błąd - sprawdź log", 44: "Zgodność z CarPlay",
+           17: "NBT-AAD: natywne, bezprzewodowe Android Auto dla NBT Evo.\\nAutor: nanaisu.\\nWspółtwórcy: @houssems, @tom-pryor, @dn00, @sabifa,\\n@ryanriccio1, @pstryju, @owenashurst, @BobW5, @DreckSoft.\\ngithub.com/Sq00ky/Supra-iDrive6-Android-Auto\\nBezpłatne. Jeśli za to zapłaciłeś, zostałeś oszukany."},
 }
 LANG_TEXTS["es-US"] = LANG_TEXTS["es-ES"]
 LANG_TEXTS["fr-CA"] = LANG_TEXTS["fr-FR"]
