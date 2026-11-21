@@ -65,6 +65,7 @@ SRCS = src/main.cpp \
        src/cluster/nav_core.cpp \
        src/cluster/hud_terminal.cpp \
        src/cluster/hud6wa_display.cpp \
+       src/cluster/ric_media.cpp \
        src/volume_osd.cpp
 
 # C sources: the vendored speexdsp resampler (third_party/speexdsp, BSD-3), built through src/audio/speex.c.
@@ -81,10 +82,8 @@ TARGET = nbt-aad
 check:
 	$(MAKE) -C tests check
 
-all: $(TARGET) nbt-aa-favourites test_display test_controls test_lm_layer plugin rhmiapp wfd_probe pf_aa
+all: $(TARGET) test_display test_controls test_lm_layer plugin rhmiapp wfd_probe pf_aa
 
-nbt-aa-favourites: tools/favourite_overlay.cpp tools/favourite_picker.cpp src/favourite_picker.hpp src/favourite_release.hpp src/favourite_press.hpp src/touch_frame.hpp src/favourite_bitmap.hpp src/favourite_strip.hpp src/favourite_ready.hpp src/favourite_retry.hpp src/favourite_colour.hpp src/ambient_colour_observer.hpp src/dsi_client.cpp src/dsi_client.hpp src/most/ids.hpp src/most/msg.hpp include/screen_video.h
-	$(CXX) $(CXXFLAGS) -Wl,-s -o $@ tools/favourite_overlay.cpp tools/favourite_picker.cpp src/dsi_client.cpp -L./lib -lscreen -lsocket -lang-c++ -Wl,-rpath,/opt/mm/lib:/lib:/usr/lib
 
 $(TARGET): $(OBJS)
 	@echo [LINK] $@
@@ -176,7 +175,7 @@ volcap: tools/volcap.cpp src/dsi_client.cpp src/dsi_client.hpp src/most/ids.hpp 
 
 clean:
 	@echo [CLEAN] Removing object files and binaries
-	rm -f $(OBJS) $(OBJS:.o=.d) $(TARGET) nbt-aa-favourites test_display test_controls test_lm_layer plugin/libhmiaad.so plugin/plugin_check rhmiapp/libNbtAad.so wfd_probe pf_aa
+	rm -f $(OBJS) $(OBJS:.o=.d) $(TARGET) test_display test_controls test_lm_layer plugin/libhmiaad.so plugin/plugin_check rhmiapp/libNbtAad.so wfd_probe pf_aa
 
 # osdprobe: standalone check that this unit lets us own an LM surface for our own window.
 osdprobe: tools/osdprobe.cpp
@@ -189,6 +188,13 @@ osd1281probe: tools/osd1281probe.cpp
 # lmrestore: put screen 0's layer render order back after an experiment cleared it.
 lmrestore: tools/lmrestore.cpp
 	$(CXX) $(CXXFLAGS) -o $@ tools/lmrestore.cpp -lang-c++
+
+# ricprobe: one text model to the KOMBI's list service (SOME/IP 0xB00E), to see whether it takes frames from a second
+# client (see tools/ricprobe.cpp). Not part of `all`.
+ricprobe: tools/ricprobe.cpp src/cluster/ric_list.hpp src/cluster/j29_graph.hpp
+	@echo [CXX] tools/ricprobe.cpp
+	$(CXX) $(CXXFLAGS) -o $@ tools/ricprobe.cpp -lsocket -lang-c++
+	@echo [DONE] Built $@
 
 # kdprobe: the supported overlay path -- KD window + EGL/GLES surface (see tools/kdprobe.cpp).
 kdprobe: tools/kdprobe.cpp

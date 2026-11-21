@@ -70,6 +70,7 @@
 #include "entry_key.hpp"
 #include "settings_watch.hpp"   // restart after a Settings change (rhmiapp-68)
 #include "../src/favourite_colour.hpp"
+#include "../src/status_hint.hpp"
 #include <vector>
 #ifdef __QNX__
 #include <sys/slog.h>
@@ -77,7 +78,7 @@
 #include <string>
 #endif
 
-#define NBT_AAD_APP_VERSION "rhmiapp-86-develop-favourite (" __DATE__ " " __TIME__ ")"
+#define NBT_AAD_APP_VERSION "rhmiapp-93-develop (" __DATE__ " " __TIME__ ")"
 
 extern char** environ;
 
@@ -263,6 +264,13 @@ const unsigned    kTextAaConnecting2 = 331;
 const unsigned    kTextAaWaitUsb     = 332;
 const unsigned    kTextAaWaitCarplay = 333;
 const unsigned    kTextAaWaitWfd     = 334;
+const unsigned    kTextAaWaitWfdNet  = 335;   // waiting, Wi-Fi Direct is the network offered (rhmiapp-100)
+const unsigned    kTextAaNoBt        = 336;   // phone on Bluetooth, never opened the Android Auto link: re-pair
+const unsigned    kTextAaNoJoin      = 337;   // phone took the Wi-Fi details, never joined: re-pair
+const unsigned    kTextAaCoding      = 338;
+const unsigned    kTextAaNoWifi      = 340;   // no usable Wi-Fi in the car: use USB (rhmiapp-91)
+const unsigned    kTextAaNoSsid      = 341;   // Wi-Fi Direct up, no group name: set it by hand (rhmiapp-91)
+const unsigned    kTextAaNoPhone     = 339;   // no phone connected over Bluetooth (rhmiapp-90)   // car keeps refusing the link (ServiceRequestError): coding
 const unsigned    kTextStart      = 10;      // "Start Android Auto"
 const unsigned    kTextRowConnecting = 13;   // "Connecting..."
 const unsigned    kTextRowOpen    = 14;      // "Open Android Auto"
@@ -318,7 +326,8 @@ const unsigned    kAboutModel      = 37;
 const char* const kClusterFlag       = "cluster";
 // Car manufacturer choice (rhmiapp-96): /var/opt/aa/vehicle -> the daemon exports NBT_VEHICLE at start, and
 // car_config.hpp then skips carplay.ini. "auto" keeps today's behaviour (carplay.ini decides).
-const char* const kVehicleChoiceFile = "/var/opt/aa/vehicle";
+// In the data dir (nbt_paths.hpp), so a package install's daemon finds what this page wrote.
+static nbt::FilePath vehicleChoiceFile() { return nbt::dataFile("vehicle"); }
 const char* const kVehicleNames[5]   = { "auto", "bmw", "toyota", "mini", "rollsroyce" };
 const char* const kVehicleLabels[5]  = { "Auto (carplay.ini)", "BMW", "Toyota", "MINI", "Rolls-Royce" };
 const unsigned    kVehicleActions[5] = { 421, 422, 423, 424, 425 };
@@ -364,7 +373,7 @@ const long        kUsbLogRecheckS  = 5;   // stick lookup cache: a stick plugged
 const unsigned    kActWarnings     = 30;
 const unsigned    kWarnModel       = 48;
 const char* const kWarnFlag        = "show-warnings";
-// "Android Auto over USB (beta)" checkbox (rhmiapp-40): <checkbox action="83" id="86" model="84" textModel="85"> on the
+// "Android Auto over USB" checkbox (rhmiapp-40): <checkbox action="83" id="86" model="84" textModel="85"> on the
 // Settings page, off by default. Flag file read by nbt-aad once at start (nbt_env.hpp usbEnabled(); NBT_USB in
 // nbt-aad.env wins either way), so a change applies at the next Start / Restart.
 const unsigned    kActUsbAa        = 83;
@@ -380,7 +389,7 @@ const char* const kPhoneGpsFlag    = "phone-gps";
 const unsigned    kActWfdOnly      = 91;
 const unsigned    kWfdOnlyModel    = 92;
 const char* const kWfdOnlyFlag     = "wifi-direct";
-// "Use Native Audio instead of Bluetooth" and "Media Controls for LCI Steering Wheels" (rhmiapp-45), both off by default:
+// "Use Native Audio instead of Bluetooth" and "Native Functionality Media Controls Restore" (rhmiapp-45), both off by default:
 // <checkbox action="120" id="123" model="121" textModel="122"> and <checkbox action="124" id="127" model="125"
 // textModel="126">. Flag files read by nbt-aad at start (audio/config.hpp nativeAudioFlagSet(), nbt_env.hpp
 // lciMediaKeysEnabled()); NBT_AUDIO_MODE / NBT_AUDIO_BT and NBT_LCI_MEDIA in nbt-aad.env win.
@@ -417,6 +426,12 @@ const unsigned    kActAnyDist       = 167;   // checkbox raAction
 const unsigned    kAnyDistModel     = 170;   // raBoolModel (checkbox state)
 const unsigned    kAnyDistTextModel = 168;   // textIdModel (checkbox label)
 const char* const kAnyDistFlag      = "kombi-nav-anydist";
+// "Song title in gauge cluster", off by default: <checkbox action="470" id="473" model="471" textModel="472">. Flag
+// read by nbt-aad once a second (kombi_nav, cluster/nav_core.hpp mediaEnabledNow()): the song the phone plays is
+// the cluster's idle text (the 6WA's street line) while no turn is up. NBT_KOMBI_MEDIA in nbt-aad.env wins.
+const unsigned    kActKombiMedia    = 470;
+const unsigned    kKombiMediaModel  = 471;
+const char* const kKombiMediaFlag   = "kombi-media";
 const unsigned    kActNoLog         = 173;   // "Disable logging (performance test)" checkbox
 const unsigned    kNoLogModel       = 175;   // raBoolModel
 const unsigned    kActSpeechBt      = 174;   // "Prompts on car radio (BT, beta)" checkbox
@@ -1854,7 +1869,7 @@ bool onCluster6wb(void*, const bmw::Parcel&) { return onClusterPick(2); }
 
 // The stored choice, always a known value ("auto" when the file is missing or odd).
 std::string readVehicleChoice() {
-    FILE* f = fopen(kVehicleChoiceFile, "r");
+    FILE* f = fopen(vehicleChoiceFile().c_str(), "r");
     if (!f) return "auto";
     char v[24] = {0};
     if (fscanf(f, "%23s", v) != 1) v[0] = 0;
@@ -1864,12 +1879,13 @@ std::string readVehicleChoice() {
 }
 bool writeVehicleChoice(const char* v) {
     nbt::makeDataDir();
-    const char* next = "/var/opt/aa/vehicle.next";
+    const nbt::FilePath nextPath = nbt::dataFile("vehicle.next");
+    const char* next = nextPath.c_str();
     FILE* f = fopen(next, "w");
     if (!f) { alog("vehicle: cannot save errno=%d", errno); return false; }
     bool ok = fprintf(f, "%s\n", v) > 0;
     if (fclose(f) != 0) ok = false;
-    if (ok && rename(next, kVehicleChoiceFile) == 0) return true;
+    if (ok && rename(next, vehicleChoiceFile().c_str()) == 0) return true;
     unlink(next); alog("vehicle: save failed errno=%d", errno);
     return false;
 }
@@ -1993,7 +2009,7 @@ bool onKombiNavToggle(void* /*app*/, const bmw::Parcel& /*args*/) {
     return true;
 }
 
-// ---- Android Auto over USB (beta) -------------------------------------------------------------------------------
+// ---- Android Auto over USB -------------------------------------------------------------------------------
 bool g_usbAaShown = false;
 bool usbAaOn() { return nbt::flagSet(kUsbAaFlag); }
 
@@ -2046,7 +2062,7 @@ bool onWfdOnlyToggle(void* /*app*/, const bmw::Parcel& /*args*/) {
     return true;
 }
 
-// ---- Use Native Audio instead of Bluetooth / Media Controls for LCI Steering Wheels (rhmiapp-45) -----------------
+// ---- Use Native Audio instead of Bluetooth / Native Functionality Media Controls Restore (rhmiapp-45) -----------------
 bool g_nativeAudioShown = false;
 bool nativeAudioOn() { return nbt::flagSet(kNativeAudioFlag); }
 void showNativeAudio(bmw::PluginApp* app) {
@@ -2223,7 +2239,7 @@ void servicePfOps(bmw::PluginApp* app) {
 }
 
 bool onLciMediaToggle(void* /*app*/, const bmw::Parcel& /*args*/) {
-    toggleFlagFile(kLciMediaFlag, "Media Controls for LCI Steering Wheels (NBT_LCI_MEDIA in nbt-aad.env wins)");
+    toggleFlagFile(kLciMediaFlag, "Native Functionality Media Controls Restore (NBT_LCI_MEDIA in nbt-aad.env wins)");
     if (g_runApp) showLciMedia(g_runApp);
     return true;
 }
@@ -2391,6 +2407,19 @@ bool onSpeechBtToggle(void* /*app*/, const bmw::Parcel& /*args*/) {
     return true;
 }
 
+bool g_kombiMediaShown = false;
+bool kombiMediaOn() { return nbt::flagSet(kKombiMediaFlag); }
+void showKombiMedia(bmw::PluginApp* app) {
+    app->updateModel(kKombiMediaModel, kombiMediaOn());
+    g_kombiMediaShown = true;
+}
+bool onKombiMediaToggle(void* /*app*/, const bmw::Parcel& /*args*/) {
+    toggleFlagFile(kKombiMediaFlag,
+                   "Song title in gauge cluster (NBT_KOMBI_MEDIA in nbt-aad.env wins; nbt-aad reads it every second)");
+    if (g_runApp) showKombiMedia(g_runApp);
+    return true;
+}
+
 bool onAnyDistToggle(void* /*app*/, const bmw::Parcel& /*args*/) {
     toggleFlagFile(kAnyDistFlag,
                    "Show directions at any distance (NBT_KOMBI_NAV_APPROACH/_MI in nbt-aad.env win)");
@@ -2450,6 +2479,7 @@ void statusRun(void* /*self*/) {
     bmw::PluginApp* app = g_runApp;
     if (!app) return;                                   // finalized: stop polling
     if (!g_anyDistShown) showAnyDist(app);
+    if (!g_kombiMediaShown) showKombiMedia(app);
     if (!g_noLogShown) showNoLog(app);
     if (!g_autostartShown) showAutostart(app);
     if (!g_usbLogShown) showUsbLog(app);
@@ -2483,16 +2513,21 @@ void statusRun(void* /*self*/) {
     char st[24] = {0}, tr[8] = {0};
     int hasIni = 0, hasWfd = 0, hasUsb = 0;
     sscanf(rec, "%23[^|]|%d|%d|%d|%7s", st, &hasIni, &hasWfd, &hasUsb, tr);
+    // "net|hint" (status_hint.hpp; absent from an older daemon): the network offered and why a phone is stuck.
+    char net[8] = {0}, hint[8] = {0};
+    { FILE* hf = fopen("/dev/shmem/nbt-aad-hint", "r");
+      if (hf) { char hrec[24] = {0}; if (fscanf(hf, "%23s", hrec) == 1) sscanf(hrec, "%7[^|]|%7s", net, hint); fclose(hf); } }
     unsigned statusText = kTextAaDefault;
     if (!strcmp(st, "connected"))       statusText = !strcmp(tr, "usb") ? kTextAaUsbOk : kTextAaWifiOk;
-    else if (!strcmp(st, "connecting")) statusText = kTextAaConnecting2;
+    else if (!strcmp(st, "connecting")) statusText = !strcmp(hint, "nojoin") ? kTextAaNoJoin : kTextAaConnecting2;
     else if (d.pid > 0) {
         // Which link the driver should use: the USB-only setting wins, then carplay.ini, then Wi-Fi Direct.
         // usbAaOn() is the same flag file the daemon reads, so both sides agree without a second channel.
-        if (usbAaOn())        statusText = kTextAaWaitUsb;
-        else if (hasIni)      statusText = kTextAaWaitCarplay;
-        else if (hasWfd)      statusText = kTextAaWaitWfd;
-        else                  statusText = kTextAaUsbOnly;
+        // A hint (stuck on Bluetooth / Wi-Fi / refused by the car) comes before the network name.
+        static const unsigned kWaitText[] = { kTextAaWaitUsb, kTextAaCoding, kTextAaNoJoin, kTextAaNoBt,
+                                              kTextAaWaitWfdNet, kTextAaWaitCarplay, kTextAaWaitWfd, kTextAaUsbOnly,
+                                              kTextAaNoPhone, kTextAaNoWifi, kTextAaNoSsid };
+        statusText = kWaitText[nbt::waitingKind(usbAaOn(), net, hint, hasIni != 0, hasWfd != 0)];
     }
     unsigned want = statusText;                                          // the Media/Radio entry row
     if (want != g_shownText) {
@@ -2501,6 +2536,8 @@ void statusRun(void* /*self*/) {
         alog("entry text -> %u (%s)", want, want == kTextConnecting ? "connecting" : "default");
         g_shownText = want;
     }
+    // A try that already failed to join: say re-pair (no spinner) even while the phone keeps retrying.
+    if (connecting && statusText == kTextAaNoJoin) connecting = false;
     if (!fileExists(nbt::appFile("spinner.disable").c_str())) setConnectingAnimation(app, connecting);
     unsigned row = connected ? kTextRowOpen : connecting ? kTextRowConnecting : kTextStart;   // our menu's Start row
     if (!connected && !connecting && statusText != kTextAaDefault) row = statusText;   // waiting or missing link: say why
@@ -2720,16 +2757,36 @@ bool onMenuFocus(void*, const bmw::Parcel& p) {
 // "Disable Favorites Bar" and is ticked exactly when the disabled marker exists - the file is the state, the tick
 // only reflects it, the same rule every other row on this page follows.
 void showFavouriteBar(bmw::PluginApp* app) {
-    if (app) app->updateModel(250, fileExists(nbt::kFavouriteDisabledPath));
+    if (app) app->updateModel(250, fileExists(nbt::favouriteDisabledPath().c_str()));
 }
 bool onFavouriteBarToggle(void*,const bmw::Parcel&) {
-    if(fileExists(nbt::kFavouriteDisabledPath))unlink(nbt::kFavouriteDisabledPath);   // unticked: bar back on
+    if(fileExists(nbt::favouriteDisabledPath().c_str()))unlink(nbt::favouriteDisabledPath().c_str());   // unticked: bar back on
     else {
-        nbt::makeDataDir();int fd=open(nbt::kFavouriteDisabledPath,O_WRONLY|O_CREAT|O_TRUNC,0666);
+        nbt::makeDataDir();int fd=open(nbt::favouriteDisabledPath().c_str(),O_WRONLY|O_CREAT|O_TRUNC,0666);
         if(fd>=0)close(fd);else alog("favourites bar: cannot save switch errno=%d",errno);
     }
-    alog("favourites bar %s", fileExists(nbt::kFavouriteDisabledPath) ? "disabled" : "enabled");
+    alog("favourites bar %s", fileExists(nbt::favouriteDisabledPath().c_str()) ? "disabled" : "enabled");
     if(g_app)showFavouriteBar(g_app);
+    return true;
+}
+// HUD Cyrillic switch (NBT_HUD_CYRILLIC): the Settings checkbox writes <data dir>/hud-cyrillic, which the 6WA HUD
+// text path reads (hud6wa_display.cpp). Off by default: the cluster font has to carry the glyphs. The env var still
+// wins, so a hand-set NBT_HUD_CYRILLIC=0 turns it off even with the box ticked.
+void showHudCyrillic(bmw::PluginApp* app) {
+    if (app) app->updateModel(251, nbt::flagSet(nbt::kHudCyrillicFlagName));
+}
+bool onHudCyrillicToggle(void*,const bmw::Parcel&) {
+    const char* n = nbt::kHudCyrillicFlagName;
+    if (nbt::flagSet(n)) {                                        // unticked: the file goes, English-only again
+        unlink(nbt::dataFile(n).c_str());
+        unlink(nbt::appFile(n).c_str());
+    } else {
+        nbt::makeDataDir();
+        int fd=open(nbt::dataFile(n).c_str(),O_WRONLY|O_CREAT|O_TRUNC,0666);
+        if(fd>=0)close(fd);else alog("hud cyrillic: cannot save switch errno=%d",errno);
+    }
+    alog("HUD Cyrillic %s", nbt::flagSet(n) ? "on" : "off");
+    if(g_app)showHudCyrillic(g_app);
     return true;
 }
 bool onSettingsFocus(void*, const bmw::Parcel& p) {
@@ -2748,6 +2805,7 @@ bool onSettingsFocus(void*, const bmw::Parcel& p) {
         showMenuIdrive(g_app);
         showDriveMode(g_app);
         showKombiNav(g_app);
+        showHudCyrillic(g_app);
         showClusterType(g_app);
         showWarnings(g_app);
         showUsbAa(g_app);
@@ -2812,12 +2870,14 @@ bool appOnInit(bmw::PluginApp* self) {
     addAction(self, kActLciMedia, &onLciMediaToggle);
     addAction(self, kActCpCompat, &onCpCompatToggle);
     addAction(self, kActAnyDist, &onAnyDistToggle);
+    addAction(self, kActKombiMedia, &onKombiMediaToggle);
     addAction(self, kActNoLog, &onNoLogToggle);
     addAction(self, kActSpeechBt, &onSpeechBtToggle);
     addAction(self, kActPfInstall, &onPfInstallRow);
     addAction(self, kActPfCheck, &onPfCheckRow);
     addAction(self, kActPfUninstall, &onPfUninstallRow);
     addAction(self,248,&onFavouriteBarToggle);
+    addAction(self,421,&onHudCyrillicToggle);
     g_initTime = time(NULL);
     {
         bmw::ActionDelegate d;
