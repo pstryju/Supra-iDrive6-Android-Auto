@@ -37,6 +37,8 @@ set(SOURCES
     src/audio/asound_device.cpp
     src/video_manager.cpp
     src/volume_osd.cpp
+    src/volume_pill.cpp
+    src/compat_stdcxx.cpp
     src/mmr_launch.cpp
     src/tcp_server.cpp
     src/usb_accessory.cpp
@@ -69,6 +71,7 @@ set(SOURCES
     src/cluster/hud_terminal.cpp
     src/cluster/hud6wa_display.cpp
     src/cluster/ric_media.cpp
+    src/gesture_sniff.cpp
     src/audio/speex.c
 )
 

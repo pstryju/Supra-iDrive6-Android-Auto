@@ -15,6 +15,22 @@ companion app, developer mode, or "Start head unit server". iDrive's own binarie
 
 **Version:** daemon `v1.8.47-gesture3`, iDrive app `rhmiapp-22` (Fork F, the main tree), plus the fixes in [FIXES.md](FIXES.md). This folder is milestone-7.
 
+> **v1.9.117 / rhmiapp-94: native audio media controls, nav prompts on their own channel, volume pill labels.**
+> - **Nav prompts in native audio** play on the car's nav prompt channel again while Android Auto music plays
+>   (navigation volume; the car mutes the music for the prompt). **Nav prompts mixed into Music** (Settings, off by
+>   default; `NBT_SPEECH_OWN_CHANNEL`) keeps them in the music mix with the music ducked, the v1.9.78-v1.9.116 way.
+> - **Head-unit previous / next buttons** (MOST 15/0C fkt `C07`: `01` previous, `02` next) are AA media keys in native
+>   audio, defaults of `NBT_MFL_NEXT` / `NBT_MFL_PREV`, behind Native Functionality Media Controls Restore (car-tested, J29).
+> - **Thumb-wheel press on BMW F-series** (#299): with no Ethernet KOMBI on the network, the row comes from the wheel's
+>   last notch (`C30` below `7f` = Next title, above = Previous title, within 4 s).
+> - **Two-finger gesture** (gesture camera, #163): next track in native audio, read with a receive-only capture of the
+>   camera's UDP 30567 PDUs. **Switch 2 Finger Gesture to Mute** (Settings, off by default; `NBT_GESTURE_SKIP`) for cars
+>   where iDrive mutes on two fingers. `NBT_GESTURE_SNIFF=0` / `NBT_GESTURE_IF`.
+> - **PTT long press** starts the Google Assistant by default (`NBT_PTT_ASSISTANT=0` turns it off).
+> - **Volume pill** (@sabifa, #278): iDrive-style bar naming the volume (Entertainment / Navigation / Phone call).
+> - Settings (@FreZZZeR, #305): Car manufacturer -> Auto no longer toggles Cyrillic (action 421/426), and the saved
+>   Favorites bar state shows on entry. @FreZZZeR added to the About contributors.
+>
 > **v1.9.116 / rhmiapp-93: song title in the cluster, native-audio track list behind one setting.**
 > - **Song title in gauge cluster** (PR #288, @bejusxd, opt-in): while no turn is shown, the song the phone plays is
 >   shown in the cluster's navigation area. Which way follows the **Gauge cluster** setting:
@@ -1021,6 +1037,7 @@ Leave these unset unless you are testing.
 | `NBT_TOUCH_PROBE=1`, `NBT_TOUCH_PROBE_SECS` | Log raw touch frames only |
 | `NBT_KNOB_RAW=1` | Log every raw controller message |
 | `NBT_MOST_LOG=1` | Log what the MOST client sees, tagged `[MOSTLOG]`: the registry, then for each message type the first 3 and then payload changes, at most 200 lines per type. For working out the car's signals from a drive. With `NBT_KNOB=0` too, the client still starts, for the log alone. The old `NBT_CCS_DEBUG=1` / `NBT_CCS_ALL=1` switch this on |
+| `NBT_FAVOURITE_PROBE=1` | Log every status frame from function block 0x15, tagged `[FavProbe]`, to find out whether and under which function a car sends the favourite keys. Off by default. It takes the MOST client's message tap, so `NBT_MOST_LOG` cannot attach while it is on |
 | `NBT_GEAR_REVERSE` | Gear value for R (default 2; car codes 3 P, 1 N, 2 R, 5 D) |
 | `NBT_NEUTRAL_RESUME_S`, `NBT_GEAR_NEUTRAL` | Manual gearbox: seconds in neutral straight after reverse before Android Auto comes back over the park-assist view (default `5`; `0` = off). Leaving neutral or going back into reverse cancels it; not after you exited Android Auto. Gear value for N (default 1). Log: `[Gear] ... reverse -> neutral`. Not car-verified |
 | `NBT_REVERSE_FOCUS=1`, `NBT_BACK_HOLD_FOCUS=1` | Also tell the phone it lost the screen in reverse / on BACK hold |
@@ -1028,8 +1045,9 @@ Leave these unset unless you are testing.
 | `NBT_CP_COMPAT` | `1` / `0` overrides the **CarPlay compatibility** Settings checkbox (`/var/opt/aa/carplay-compat`), read at start (v1.9.57) |
 | `NBT_CP_YIELD`, `NBT_CP_PURGE`, `NBT_CP_WINGRP` | `1` / `0` override CarPlay compatibility for one fix: yield to CarPlay completely, destroy (1) or detach (0) the factory CarPlay decoder context, CarPlay's window in our window group (1) or top-level (0) |
 | `NBT_CP_LIVE_RETUNE=0` | Do not give the decoder CarPlay's settings when CarPlay takes the screen during a live Android Auto session (v1.8.37) |
-| `NBT_PTT_ASSISTANT=1` | Experimental: long press of the steering-wheel voice button starts the Google Assistant. Off by default (the button is only logged) |
-| `NBT_MFL_NEXT`, `NBT_MFL_PREV`, `NBT_MFL_PLAYPAUSE` | Steering-wheel buttons (MOST 15/02) that become Android's next / previous / play-pause media keys: `fkt` or `fkt:value`, hex as the recon log prints them (`511:2`), several separated by commas (`511:2,C31`). A `:value` maps one direction of a roller that carries both on one function; without it any change away from 0 is a press. Defaults (`511:2` next, `511:1` previous) come from a J29 log and are unconfirmed - swap them if the wheel skips the wrong way, and `NBT_MFL_*= ` (empty) unmaps a key. Only forwarded with **Native Functionality Media Controls Restore** (`NBT_LCI_MEDIA`) on and `NBT_AUDIO_MODE` not `bt`. `NBT_MFL_LOG=0` stops the per-change log line. See `car/mfl.hpp` |
+| `NBT_SPEECH_OWN_CHANNEL=1/0` | Native audio: navigation prompts on the car's nav prompt channel (navigation volume) also while Android Auto music plays; the car mutes the music for the prompt. The default; the iDrive checkbox "Nav prompts mixed into Music" (off by default) turns it off; `0` keeps prompts in the music mix with the music ducked, as in v1.9.78-v1.9.116 |
+| `NBT_PTT_ASSISTANT=0` | Turns off the long press of the steering-wheel voice button starting the Google Assistant (on by default since v1.9.117; a short press stays iDrive's own voice) |
+| `NBT_MFL_NEXT`, `NBT_MFL_PREV`, `NBT_MFL_PLAYPAUSE` | Steering-wheel buttons (MOST 15/02) that become Android's next / previous / play-pause media keys: `fkt` or `fkt:value`, hex as the recon log prints them (`511:2`), several separated by commas (`511:2,C31`). A `:value` maps one direction of a roller that carries both on one function; without it any change away from 0 is a press. Defaults: `511:2,C07:2` next, `511:1,C07:1` previous (511 = the steering-wheel skip buttons, J29; C07 = the head unit's own previous / next buttons, `01` previous / `02` next, car log) - setting one replaces that key's defaults, and `NBT_MFL_*= ` (empty) unmaps a key. Only forwarded with **Native Functionality Media Controls Restore** (`NBT_LCI_MEDIA`) on and `NBT_AUDIO_MODE` not `bt`. `NBT_MFL_LOG=0` stops the per-change log line. See `car/mfl.hpp` |
 | `NBT_AA_BROWSE=1` | Experiment, off: advertises the Android Auto media browser service (channel 17, descriptor field 11) with an empty config and logs every message the phone sends there. Nothing else uses it. See the v1.9.37 entry |
 | `NBT_GPS_ACCURACY_M` | A fixed accuracy for every car GPS fix, in metres, 2 to 499 (default: HDOP x 5 m, at least 2 m; 10 m when a fix has no usable HDOP) |
 | `NBT_NIGHT_MODE=0/1`, `NBT_DRIVING_STATUS=0` | Sensor values. Night mode follows the car by default (`vehicle.dayNightChangeOver` via the iDrive app); `NBT_NIGHT_MODE` forces day (0) or night (1) |
@@ -1131,7 +1149,8 @@ Finding the values on another car, over SSH:
 - If the speech path can't take a prompt (`NBT_SPEECH_SRC=0`, endpoint missing or not open, no `audioconn`, no
   declared rate, backing off) the prompt plays through the browser mix (`0xb8`) as before, radio muted for it. AA
   media and system sounds always stay on `0xb8`. The volume pill is not shown for volume changes while the nav focus
-  is being taken or released and for 1.5 s after.
+  is being taken or released and for 1.5 s after. While the focus is held the knob sets the nav volume, and the pill
+  says "Navigation".
 - Log: `[Browser] guidance: nav prompt channel /input_mono_0 focus 0x1a -> 0x1 (NBT_SPEECH=1)` (else `guidance: browser mix ..`),
   `[Speech] ready: .. opened for each prompt, route audioconn 0x1a -> 0x1`, per prompt `[Speech] prompt #N started: ..`
   and `focus granted after .. ms, released .. ms after the last audio`, then `[Speech] endpoint closed`; on a refused
@@ -1393,7 +1412,12 @@ nbt-aad logs the first 40 C10/C20 messages raw (`[Knob] ... (CCS protocol)`).
    a silent client still shows. When the link stops being up, keys still held are released on the phone and the knob
    position re-bases. Messages are routed whatever the link state says. A second consumer, `VolumeInput`
    (`car/volume_input`, `car/volume_level.hpp`), follows the car's master volume on AudioMaster FBlock 0x20 fkt 0x0C08
-   for the volume overlay; it adds no device-controller keys and runs with `NBT_KNOB=0` too.
+   (`01 00 LEVEL MIN MAX`) for the volume overlay; it adds no device-controller keys and runs with `NBT_KNOB=0` too.
+   MIN is the lowest level of the volume being set (0 for the radio, 25 for navigation, the browser source and a phone
+   call), so the message does not say which volume the knob sets.
+   The pill is drawn by `volume_pill.cpp`; its speaker and labels are bitmaps from `tools/gen_volume_glyphs.py`
+   (Inter 4.1 Regular, SIL OFL 1.1). Its label: "Phone call" while Android Auto reports a call (ringing or in a call,
+   phone status channel 11), "Navigation" while the nav prompt focus is held, else "Entertainment".
 8. **Car GPS (`car/gps`).** `CarGps` is another consumer of the MOST client: it receives copies of the navigation's GNSS fix
    (FBlock 0x52 inst 00, fkt 0x440, about once a second, one copy per HMI receiver) and of its receiver status (FBlock 0xCD
    inst 01, fkt 0xC00), decodes them and logs them under `[GPS]`. It adds no device-controller keys. With `NBT_KNOB=0` the
@@ -1551,6 +1575,8 @@ listed in `tests/Makefile`; binaries and logs go to `tests/build/`.
 | `test_most_client`, `test_ccs_input` | MOST client against a fake `DsiClient` (`tests/fake_dsi_client.cpp`): request order, refusal, re-attach; a car capture from DSI frame to controller event |
 | `test_ccs_config`, `test_ptt` | Controller settings, steering-wheel voice button timing |
 | `test_volume_level`, `test_volume_input` | Car volume level against the car capture (AudioMaster 0x20/0x0C08), and from DSI frame to the overlay callback beside the controller |
+| `test_aa_phone_status` | Android Auto phone status (ch 11, 0x8001): whether a call is ringing or active |
+| `test_volume_pill` | Volume pill label (volume type, nav prompt focus) and drawing: layout per panel size, fill, label; writes `tests/build/volume_pill_*.ppm` to look at |
 | `test_car_gps` | Car GPS decode (MOST 52/00 fkt 440 and CD/01 fkt C00, car captures), repeats and log cadence, the 3D fix check, from DSI frame to `LocationFix` and satellite count on the fake `DsiClient` |
 | `test_aa_sensor_msg` | LOCATION (incl. 10-byte negative varints and the optional altitude, speed and bearing, which nothing sets yet) and GPS_SATELLITE event encodings, their age limits |
 | `test_session_sensors` | Sensor channel in `aa_session` over a socket with the stub cryptor: SensorStartRequest, the events it starts, the satellite timer, old data |

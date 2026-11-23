@@ -81,6 +81,9 @@ SRC_test_mfl               :=
 SRC_test_mmr_launch        :=
 SRC_test_mmr_pps           :=
 SRC_test_most_client       := src/most/client.cpp tests/fake_dsi_client.cpp
+SRC_test_most_consumers    := src/cluster/hud_terminal.cpp src/most/client.cpp tests/fake_dsi_client.cpp \
+                             src/car/ccs_input.cpp src/car/input_activity.cpp src/car/volume_input.cpp \
+                             src/car/gps.cpp src/car/geoid.cpp src/car/vehicle.cpp
 SRC_test_most_msg          :=
 SRC_test_most_reassembler  :=
 SRC_test_most_registry     :=
@@ -92,6 +95,7 @@ SRC_test_neutral_resume    :=
 SRC_test_ric_list          :=
 SRC_test_ric_media         := src/cluster/ric_media.cpp
 SRC_test_ric_sniff         :=
+SRC_test_gesture_sniff     := src/gesture_sniff.cpp
 SRC_test_keyframe_ask      :=
 SRC_test_pcm               := src/audio/pcm_ring.cpp src/audio/resampler.cpp $(SPEEX)
 SRC_test_resampler         := src/audio/resampler.cpp $(SPEEX)
@@ -118,6 +122,8 @@ SRC_test_usb_log           :=
 SRC_test_voice_scenario    := src/audio/voice_scenario.cpp
 SRC_test_volume_input      := src/car/volume_input.cpp src/car/ccs_input.cpp src/most/client.cpp tests/fake_dsi_client.cpp
 SRC_test_volume_level      :=
+SRC_test_volume_pill       := src/volume_pill.cpp
+SRC_test_aa_phone_status   :=
 SRC_test_volume            := src/audio/mixer.cpp src/audio/playout.cpp src/audio/drift.cpp src/audio/stream_rate.cpp
 SRC_test_wpp               := src/wireless_setup.cpp
 SRC_test_settings_watch    :=
@@ -134,13 +140,21 @@ TESTS := $(patsubst SRC_%,%,$(filter SRC_test_%,$(.VARIABLES)))
 .PHONY: all check tsan clean $(TESTS) $(addprefix run-,$(TESTS)) run-test_media_payload run-test_aa_proto32 run-test_schema run-test_touch_split run-test_session_touch
 all: $(TESTS)
 
-check: $(addprefix run-,$(TESTS)) run-test_aa_proto32 run-test_media_payload run-test_schema run-test_touch_split run-test_session_touch tsan run-test_favourite_resources
+check: $(addprefix run-,$(TESTS)) run-test_aa_proto32 run-test_media_payload run-test_schema run-test_favourite_resources run-test_rhmi_actions run-test_settings_refresh run-test_touch_split run-test_session_touch tsan
 	@echo "[CHECK] all host tests passed"
 
 .PHONY: run-test_favourite_resources
 run-test_favourite_resources:
 	@python3 test_favourite_resources.py
 	@python3 test_favourites_update.py
+
+.PHONY: run-test_rhmi_actions
+run-test_rhmi_actions:
+	@python3 test_rhmi_actions.py
+
+.PHONY: run-test_settings_refresh
+run-test_settings_refresh:
+	@python3 test_settings_refresh.py
 
 $(OUT):
 	@mkdir -p $(OUT)

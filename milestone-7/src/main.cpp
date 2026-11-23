@@ -89,6 +89,7 @@
 #include "audio/browser_audio.hpp"
 #include "volume.hpp"
 #include "volume_osd.hpp"
+#include "volume_pill.hpp"
 #include "audio/bt_audio.hpp"
 #include "audio/mic_uplink.hpp"
 #include "video_manager.hpp"
@@ -128,6 +129,7 @@
 #include "tile_process.hpp"
 #include "cluster/nav_core.hpp"
 #include "cluster/ric_media.hpp"
+#include "gesture_sniff.hpp"
 #include <termios.h>
 
 #include <stdio.h>
@@ -160,7 +162,9 @@ static double upSec() {
 static uint32_t upMs() { return (uint32_t)(upSec() * 1000.0); }
 static nbt::AASession g_session;
 static nbt::kombinav::KombiNav g_kombiNav;   // Android Auto turn arrows on the J29 cluster / HUD (opt-in)
-static nbt::riclist::KombiMedia g_kombiMedia;   // the track title in the cluster's track list (Native Functionality Media Controls Restore)
+static nbt::gesture::Sniffer g_gestureSniff;     // two-finger gesture -> next track in native audio (gesture_sniff.hpp)
+static nbt::riclist::KombiMedia g_kombiMedia;
+static nbt::riclist::WheelTurns g_wheelTurns;      // thumb-wheel row from the rotation, when no cluster list is seen (#299)   // the track title in the cluster's track list (Native Functionality Media Controls Restore)
 static nbt::most::Client g_most;             // the one MOST observe client, started once its consumers have attached
 static nbt::car::CcsInput g_ccs;             // iDrive controller and voice button: a consumer of g_most
 static nbt::car::VolumeInput g_carVolume;    // the car's master volume for the overlay: a consumer of g_most
@@ -1602,6 +1606,13 @@ static void onAudioState(uint8_t channel, bool started, uint32_t rate, uint32_t 
 static double g_sessionStartS = 0;   // upSec() of the last onClientConnected
 static int g_shortSessions = 0;      // sessions in a row that ended within kShortSessionS of connecting
 static const double kShortSessionS = 15.0;
+// Android Auto reports a call (phone status channel): the knob then sets the call volume. Session thread writes.
+static volatile bool g_phoneInCall = false;
+static void onPhoneCall(bool inCall, void*) {
+    if (inCall != g_phoneInCall) printf("[Phone] %s\n", inCall ? "call active" : "no call");
+    g_phoneInCall = inCall;
+}
+
 static void onSessionEnded(void* user_data) {
     // Keep the upstream ordered event queues, but never replay an old session's requests.
     pthread_mutex_lock(&g_slotMu);
@@ -1631,6 +1642,7 @@ static void onSessionEnded(void* user_data) {
     if (g_audioBackend) g_audioBackend->onSessionEnded();
     g_kombiNav.onSessionEnded();   // the worker clears a cluster/HUD arrow
     resetMedia("session ended");   // the iDrive app must not show the last track of a session that is over
+    g_phoneInCall = false;
 }
 
 // UsbAccessory: no new USB session (and no accessory switch) while a phone is already connected, and a USB bridge
@@ -1754,11 +1766,11 @@ static bool volGainEnabled() {
     return v != 0;
 }
 
-static void volumeApply(int pct, bool setGain) {
+static void volumeApply(int pct, bool setGain, nbt::PillLabel label) {
     const int p = nbt::volumeClampPct(pct);
     if (setGain && volGainEnabled() && g_browserAudio) g_browserAudio->setMediaGain(nbt::volumePctToGain(p));
-    g_volumeOsd.setPct(p);
-    printf("[Volume] %d%% (%d dB)%s\n", p, nbt::volumePctToDb(p),
+    g_volumeOsd.setLevel(p, label);
+    printf("[Volume] %d%% (%d dB) %s%s\n", p, nbt::volumePctToDb(p), nbt::pillLabelName(label),
            (setGain && volGainEnabled()) ? " [mixer]" : "");
 }
 
@@ -1799,8 +1811,8 @@ static void onCarInput(const char* what, void*) {
 // Car volume level (AudioMaster FBlock 0x20 fkt 0x0C08, car-verified 2026-11-03, car/volume_level.hpp): mirror it on
 // the overlay. This is the value the amplifier actually applied, so the pill always matches what the driver hears.
 // From g_carVolume on the DSI callback thread.
-static void onCarVolume(int level, int max, void*) {
-    const int pct = nbt::car::VolumeLevel::percent(level, max);
+static void onCarVolume(const nbt::car::CarVolume& v, void*) {
+    const int pct = nbt::car::VolumeLevel::percent(v.level, v.max);
     struct timespec ts;   // 64-bit ms, same base as SpeechOut (monoMs() wraps at 32 bit)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     const uint64_t now = (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
@@ -1809,7 +1821,7 @@ static void onCarVolume(int level, int max, void*) {
         return;
     }
     g_carInputMs = monoMs() | 1u;   // iDrive draws its own volume bar: that is the driver, not the car
-    volumeApply(pct, false);
+    volumeApply(pct, false, nbt::pillLabelFor(nbt::focusVolumeQuiet().routed(), g_phoneInCall));
 }
 
 static uint32_t g_idrWaitMs = 0;   // decoder rebuilt on the way back: waiting for the phone's keyframe since
@@ -1951,6 +1963,17 @@ static void sendMediaKey(uint32_t key, const char* what) {
     g_session.postKeyEvent(key, false);
 }
 
+// The gesture camera's two-finger gesture (capture thread, once per gesture; native audio only). iDrive got the same
+// gesture and skips its own active source, which in native audio is the browser source with nothing behind it.
+static void onCameraGesture(int id, void*) {
+    if (id != 5) return;
+    if (!nbt::gestureSkipEnabled()) {
+        printf("[Gesture] two fingers: nothing sent (\"Switch 2 Finger Gesture to Mute\" is on: iDrive mutes)\n");
+        return;
+    }
+    sendMediaKey(nbt::AAK_MEDIA_NEXT, "two-finger gesture");
+}
+
 static bool mediaCtlPrepare(const char* cmd, std::string& reply) {
     while (*cmd == ' ' || *cmd == '\n' || *cmd == '\r') ++cmd;
     char word[16];
@@ -2061,14 +2084,27 @@ static void onKnobEvent(const nbt::car::CcsEvent& ev, void* user) {
         }
         return;                                   // st == 2: the hold already minimized AA, swallow the release
     }
+    if (ev.what && !strcmp(ev.what, "MFL_ROTARY")) {   // thumb-wheel turn: only remembered, for the press below
+        g_wheelTurns.turn((uint8_t)(ev.delta + 0x7F), monoMs());
+        return;
+    }
     if (ev.what && !strcmp(ev.what, "MFL_WHEEL")) {   // thumb-wheel press: the row under the cluster list's cursor
-        if (!ev.down) return;
+        if (!ev.down) { g_wheelTurns.touch(monoMs()); return; }
         if (!g_wheelMediaKeys) {
             printf("[Media] thumb-wheel press ignored: Native Functionality Media Controls Restore is off\n");
             return;
         }
         std::string why;
-        const int a = g_kombiMedia.wheelPress(&why);
+        int a = g_kombiMedia.wheelPress(&why);
+        if (a == nbt::riclist::kPressNone && !g_kombiMedia.kombiSeen()) {
+            // No packet to an Ethernet KOMBI ever seen (BMW F-series: the cluster is on MOST): the wheel's last notch.
+            const char* w = "";
+            a = g_wheelTurns.press(monoMs(), &w);
+            printf("[KombiMedia] thumb-wheel press: no cluster list on the network (MOST cluster), row from the wheel's "
+                   "last turn: %s\n", a == nbt::riclist::kPressNext ? "Next title" : a == nbt::riclist::kPressPrev
+                                                                      ? "Previous title" : w);
+            if (a == nbt::riclist::kPressNone) why = w;
+        }
         if (a == nbt::riclist::kPressNext) sendMediaKey(nbt::AAK_MEDIA_NEXT, "thumb-wheel press on Next title");
         else if (a == nbt::riclist::kPressPrev) sendMediaKey(nbt::AAK_MEDIA_PREVIOUS, "thumb-wheel press on Previous title");
         else printf("[KombiMedia] thumb-wheel press: nothing sent (%s)\n", why.c_str());
@@ -2083,7 +2119,7 @@ static void onKnobEvent(const nbt::car::CcsEvent& ev, void* user) {
         if (ev.down) sendMediaKey(ev.keycode, ev.what);
         return;   // iDrive's copy of the key is its own business: nothing here acts on it in a non-Bluetooth mode
     }
-    if (ev.what && !strcmp(ev.what, "PTT")) {     // steering-wheel voice button (NBT_PTT_ASSISTANT=1), any screen
+    if (ev.what && !strcmp(ev.what, "PTT")) {     // steering-wheel voice button long press (NBT_PTT_ASSISTANT), any screen
         printf("[PTT] Assistant key %s -> phone\n", ev.down ? "down" : "up");
         s->postKeyEvent(ev.keycode, ev.down != 0);
         return;
@@ -2135,7 +2171,7 @@ static void onKnobEvent(const nbt::car::CcsEvent& ev, void* user) {
     }
 }
 
-#define NBT_AAD_BUILD "v1.9.116-develop"
+#define NBT_AAD_BUILD "v1.9.119-develop-hudprofiles"
 
 // Marker the RHMI app scans for (scanFileFor) to show the daemon version without spawning it:
 // keep the prefix exact.
@@ -2458,6 +2494,7 @@ int main(int argc, char* argv[]) {
     g_session.setMicRequestCallback(&onMicRequest, NULL);
     g_session.setNavStatusCallback(&nbt::kombinav::KombiNav::navStatusCallback, &g_kombiNav);
     g_session.setMediaStatusCallback(&onMediaStatus, NULL);
+    g_session.setPhoneCallCallback(&onPhoneCall, NULL);
 
     if (!tcp_server.start()) {
         printf("[Main] Fatal: Failed to start TCP server on port %u\n", (unsigned)g_aaPort);
@@ -2467,6 +2504,12 @@ int main(int argc, char* argv[]) {
     g_kombiNav.start(&g_most);     // idle until "Turn arrows in cluster/HUD" (or NBT_KOMBI_NAV=1) is on; before
                                    // g_most starts: NBT_CLUSTER=6wa attaches to it
     g_kombiMedia.start(audio_mode != nbt::AUDIO_MODE_BT);   // idle until the phone plays something
+    if (audio_mode == nbt::AUDIO_MODE_BT)
+        printf("[Gesture] two-finger gesture capture off: audio mode is Bluetooth (iDrive skips the phone itself)\n");
+    else if (nbt::envFlag("NBT_GESTURE_SNIFF") == 0)
+        printf("[Gesture] two-finger gesture capture off (NBT_GESTURE_SNIFF=0)\n");
+    else
+        g_gestureSniff.start(&onCameraGesture, NULL);
     {
         pthread_t t;
         if (pthread_create(&t, NULL, &mediaMailThread, NULL) == 0) pthread_detach(t);
@@ -2503,7 +2546,7 @@ int main(int argc, char* argv[]) {
     }
 
     if (nbt::knobEnabled()) {
-        if (!g_ccs.attach(g_most, nbt::car::readCcsConfig(), &onKnobEvent, &g_session))
+        if (!g_most.requireConsumer("knob", g_ccs.attach(g_most, nbt::car::readCcsConfig(), &onKnobEvent, &g_session)))
             printf("[Main] iDrive knob input failed to start.\n");
     } else {
         printf("[Main] iDrive knob input off (NBT_KNOB=0).\n");
@@ -2511,15 +2554,15 @@ int main(int argc, char* argv[]) {
     // Registered unless NBT_FAVOURITE_PREVIEW=0. The Settings toggle is checked per frame instead
     // (favouriteBarOff), so switching it does not need a daemon restart.
     const bool favouritePreviewEnabled = nbt::envFlag("NBT_FAVOURITE_PREVIEW") != 0;
-    if (nbt::envFlag("NBT_FAVOURITE_PROBE") != 0) {
+    if (nbt::envFlag("NBT_FAVOURITE_PROBE") > 0) {
         if (g_most.setTap(&onFavouriteProbe, NULL))
             printf("[FavProbe] on: every fb=0x15 MOST frame is logged. Touch the favourite keys now.\n");
         else
             printf("[FavProbe] the message tap is already taken\n");
     }
     if (favouritePreviewEnabled) {
-        if (!g_most.addRoute(0x15, 0x0c, 0xc02, nbt::most::kOpStatus, &onFavouriteTouch, NULL))
-            printf("[Favourites] no room for touch route; preview disabled\n");
+        if (!g_most.requireConsumer("favourite touch", g_most.addRoute(0x15, 0x0c, 0xc02, nbt::most::kOpStatus, &onFavouriteTouch, NULL)))
+            printf("[Favourites] touch route registration failed.\n");
         else
             printf("[Favourites] capture route 15/0C/0C02 registered (preview %s)\n",
                    favouriteBarOff() ? "off: Settings toggle" : "on");
@@ -2539,10 +2582,10 @@ int main(int argc, char* argv[]) {
         }
     }
     // Driver input for the screen hand-over (overlay 4): attached whether or not the knob drives the phone.
-    if (!g_carInput.attach(g_most, nbt::car::readCcsConfig(), &onCarInput, NULL))
-        printf("[Main] driver input tracking failed to start: the iDrive app treats every iDrive screen as the car's.\n");
+    if (!g_most.requireConsumer("driver input", g_carInput.attach(g_most, nbt::car::readCcsConfig(), &onCarInput, NULL)))
+        printf("[Main] driver input tracking failed to register.\n");
     // The car's volume is followed whether or not the knob is: it drives the overlay, not the phone.
-    if (!g_carVolume.attach(g_most, &onCarVolume, NULL))
+    if (!g_most.requireConsumer("volume", g_carVolume.attach(g_most, &onCarVolume, NULL)))
         printf("[Main] car volume input failed to start.\n");
     if (nbt::phoneGpsEnabled()) {
         const char* pg = getenv("NBT_PHONE_GPS");
@@ -2550,8 +2593,8 @@ int main(int argc, char* argv[]) {
                "compass and motion sensors.\n", pg && *pg ? "NBT_PHONE_GPS" : "Settings checkbox");
     } else if (!nbt::carGpsEnabled())
         printf("[Main] car GPS -> Android Auto off (NBT_CAR_GPS=0).\n");
-    else if (!g_gps.attach(g_most, nbt::car::readGpsAccuracyOverrideE3(), &onCarLocation, &onCarSatellites, &onCarCompass,
-                           &g_session))
+    else if (!g_most.requireConsumer("GPS", g_gps.attach(g_most, nbt::car::readGpsAccuracyOverrideE3(), &onCarLocation, &onCarSatellites, &onCarCompass,
+                           &g_session)))
         printf("[Main] car GPS failed to start.\n");
     nbt::car::CarVehicleCallbacks vehicle;
     vehicle.user = &g_session;
@@ -2561,7 +2604,7 @@ int main(int argc, char* argv[]) {
     else printf("[Main] car gear -> Android Auto off (NBT_CAR_GEAR=0).\n");
     if (nbt::carParkingBrakeEnabled()) vehicle.parkingBrake = &onCarParkingBrake;
     else printf("[Main] car parking brake -> Android Auto off (NBT_CAR_PARKING_BRAKE=0).\n");
-    if (!g_vehicle.attach(g_most, vehicle))
+    if (!g_most.requireConsumer("vehicle sensors", g_vehicle.attach(g_most, vehicle)))
         printf("[Main] car speed, gear and parking brake failed to start.\n");
     // NBT_CCS_DEBUG / NBT_CCS_ALL were the control-message loggers of the old ccs_input.cpp; the MOST client has one
     // logger for everything it sees now, so they turn that on.
@@ -2572,7 +2615,7 @@ int main(int argc, char* argv[]) {
         printf("[Main] NBT_MOST_LOG: could not attach to the MOST client.\n");
     g_most.setRawLog(getenv("NBT_KNOB_RAW") != NULL);
     if (!g_most.start("NBTAAD_MOST"))
-        printf("[Main] MOST client failed to start: knob/keys, car GPS, car speed and parking brake disabled.\n");
+        printf("[Main] MOST unavailable: continuing Android Auto without MOST features.\n");
 
     if (nbt::wirelessEnabledForTransport()) {
         pthread_t wt;
@@ -2990,6 +3033,7 @@ int main(int argc, char* argv[]) {
     printf("[Main] [+%.2f s] overlay hidden\n", upSec() - t0);
     if (mic_live) g_audioBackend->stopMic(mic);
     voice.deactivate("shutdown");   // never leave the car mic scenario active behind us
+    g_gestureSniff.stop();
     g_kombiMedia.stop();
     g_kombiNav.stop();              // clears a cluster/HUD arrow (one quick attempt)
     printf("[Main] [+%.2f s] cluster/HUD arrows stopped\n", upSec() - t0);
