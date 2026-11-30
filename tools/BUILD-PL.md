@@ -3,6 +3,18 @@
 Instrukcja dla brancha `develop` i Windows PowerShell. Komendy instalacji
 oznaczone jako QNX wykonuj jako root na `hu-omap`.
 
+Lokalne rozszerzenia buildu sa w `milestone-7/local.mk`, a dodatkowe testy
+w `milestone-7/tests/local.mk`. Dotychczasowe komendy `make all`, `make check`
+i skrypty ponizej nadal obejmuja nasze dodatki. Przy merge zachowuj linie
+`include local.mk` i `$(LOCAL_RHMI_SRCS)` w regule linkowania pluginu;
+nie dopisuj lokalnych celow do zmieniajacych sie list upstream.
+
+Definicje wersji w `main.cpp` i `nbt_aad_app.cpp` pozostaja zgodne z upstream.
+`src/local_build.hpp` dodaje `-develop` do identyfikatora w binarce i logach
+(w pluginie po dacie kompilacji). Aktualizacja upstream nie wymaga recznego
+przepisywania tego sufiksu. Archiwum tekstow nadal regeneruje pelny build
+z aktualnego `make_db.py`; konflikt ZIP-a rozwiazuj po polaczeniu zrodel.
+
 ## Katalog projektu i Docker
 
 Na poczatku sesji PowerShell:

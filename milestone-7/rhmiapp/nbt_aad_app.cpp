@@ -39,6 +39,7 @@
 // lines go to <stick>/nbt-aad-app.log and the daemon writes <stick>/nbt-aad.log itself (src/usb_log.hpp); the
 // daemon's stdout from here is /dev/null.
 #include <stdio.h>
+#include "../src/local_build.hpp"
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -78,7 +79,7 @@
 #include <string>
 #endif
 
-#define NBT_AAD_APP_VERSION "rhmiapp-102-develop (" __DATE__ " " __TIME__ ")"
+#define NBT_AAD_APP_VERSION "rhmiapp-102 (" __DATE__ " " __TIME__ ")"
 
 extern char** environ;
 
@@ -587,7 +588,7 @@ void ramLog(const char* line, size_t n) {
             char v[96], b[320];
             nbt::huVersion(v, sizeof(v));
             int bn = snprintf(b, sizeof(b), "---- nbt-aad-app RAM log (%s, 5 MB cap) ----\n  Build: %s\n"
-                              "  HU software / nav version: %s\n", nbt::ramlog::kAppPath, NBT_AAD_APP_VERSION, v);
+                              "  HU software / nav version: %s\n", nbt::ramlog::kAppPath, NBT_LOCAL_APP_BUILD, v);
             if (bn > 0 && bn < (int)sizeof(b)) nbt::ramlog::append(g_ramLog, nbt::ramlog::kAppPath, b, (size_t)bn);
         }
         nbt::ramlog::append(g_ramLog, nbt::ramlog::kAppPath, line, n);
@@ -2064,7 +2065,7 @@ bool onUsbLogToggle(void* /*app*/, const bmw::Parcel& /*args*/) {
     bool now = nbt::usblog::enabled();
     if (now) {
         if (appLogPath(path, sizeof(path))) {
-            alog("menu: save logs to USB -> on (%s, %s)", path, NBT_AAD_APP_VERSION);
+            alog("menu: save logs to USB -> on (%s, %s)", path, NBT_LOCAL_APP_BUILD);
             char v[96];
             nbt::huVersion(v, sizeof(v));
             alog("HU software / nav version: %s", v);
@@ -2653,7 +2654,7 @@ void showVersions(bmw::PluginApp* app) {
     app->updateModel(kDaemonVerModel, bmw::BasicString<char>(l));
     alog("Version page: %s", l);
     char av[64];
-    snprintf(av, sizeof(av), "%s", NBT_AAD_APP_VERSION);
+    snprintf(av, sizeof(av), "%s", NBT_LOCAL_APP_BUILD);
     for (size_t i = 0; av[i]; ++i)
         if (av[i] == ' ') { av[i] = 0; break; }          // one row, ~34 chars: drop " (date time)"
     snprintf(l, sizeof(l), "RHMI app: %s", av);
@@ -3168,7 +3169,7 @@ void appOnFinalize(bmw::PluginApp* self) {
 }
 
 bmw::PluginApp* createApp(bmw::IDispatcher& dispatcher, const char* name, const bmw::Bundle& params, const bmw::Bundle& config) {
-    alog("create(name=%s) %s", name ? name : "(null)", NBT_AAD_APP_VERSION);
+    alog("create(name=%s) %s", name ? name : "(null)", NBT_LOCAL_APP_BUILD);
     const nbt::FilePath disable = nbt::appFile(kDisable);
     if (fileExists(disable.c_str())) { alog("disabled by %s", disable.c_str()); return NULL; }
     if (g_app) { alog("create: already created"); return NULL; }
@@ -3205,7 +3206,7 @@ __attribute__((constructor)) void libraryLoaded() {
     // dlopen, before the HMI can look up pluginAppInfo and call create(), and before any thread of ours exists (the
     // ones started later see the value through pthread_create). alog() just below already reads the logging flags.
     nbt::initPathsForApp();
-    alog("library loaded into pid %d, %s", (int)getpid(), NBT_AAD_APP_VERSION);
+    alog("library loaded into pid %d, %s", (int)getpid(), NBT_LOCAL_APP_BUILD);
     char v[96];
     nbt::huVersion(v, sizeof(v));
     alog("HU software / nav version: %s", v);

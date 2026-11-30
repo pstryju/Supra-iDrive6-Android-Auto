@@ -71,6 +71,8 @@ $binaries = @(
     @('plugin/plugin_check', 'legacy/plugin_check')
 )
 $makefileText = [IO.File]::ReadAllText((Join-Path $sourceDirectory 'Makefile'))
+$localMakefile = Join-Path $sourceDirectory 'local.mk'
+if (Test-Path -LiteralPath $localMakefile) { $makefileText += "`n" + [IO.File]::ReadAllText($localMakefile) }
 if ($makefileText -match '(?m)^test_lm_layer:') {
     $binaries += ,@('test_lm_layer', 'tools/test_lm_layer')
 }

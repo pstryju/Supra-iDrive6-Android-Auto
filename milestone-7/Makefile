@@ -80,13 +80,12 @@ OBJS = $(SRCS:.cpp=.o) $(CSRCS:.c=.o)
 TARGET = nbt-aad
 
 .PHONY: all clean check
-.DEFAULT_GOAL := all
 
 # Host tests with the Linux g++ (tests/Makefile), not qcc.
 check:
 	$(MAKE) -C tests check
 
-all: $(TARGET) test_display test_controls test_lm_layer plugin rhmiapp wfd_probe pf_aa
+all: $(TARGET) test_display test_controls plugin rhmiapp wfd_probe pf_aa
 
 
 $(TARGET): $(OBJS)
@@ -98,11 +97,6 @@ test_display: test_display.cpp
 	@echo [CXX] test_display.cpp
 	$(CXX) $(CXXFLAGS) -o test_display test_display.cpp -L./lib -lscreen -lang-c++
 	@echo [DONE] Built test_display for QNX armv7le
-
-test_lm_layer: tests/test_lm_layer.cpp src/lm_layer.hpp src/lm_geometry.hpp
-	$(CXX) $(CXXFLAGS) -o $@ tests/test_lm_layer.cpp -lang-c++
-
-src/video_manager.o: src/lm_layer.hpp src/lm_geometry.hpp
 
 test_controls: test_controls.cpp src/dsi_client.cpp src/dsi_client.hpp src/most/ids.hpp src/most/msg.hpp src/car/ctl_wizard.hpp src/car/ccs_decoder.hpp src/aa_keys.hpp
 	@echo [CXX] test_controls.cpp
@@ -122,11 +116,9 @@ RHMI_LIBS = $(wildcard $(RHMI_LIBDIR)/libAppFramework.A.so $(RHMI_LIBDIR)/libCor
 .PHONY: rhmiapp
 rhmiapp: rhmiapp/libNbtAad.so
 
-RHMI_SRCS = rhmiapp/nbt_aad_app.cpp rhmiapp/home_shortcut.cpp rhmiapp/home_visibility.cpp rhmiapp/home_selection.cpp
-
-rhmiapp/libNbtAad.so: $(RHMI_SRCS) rhmiapp/home_shortcut.hpp rhmiapp/home_visibility.hpp rhmiapp/home_selection.hpp rhmiapp/settings_watch.hpp src/nbt_paths.hpp src/lm_layer.hpp src/lm_geometry.hpp rhmiapp/overlay_watch.hpp src/favourite_colour.hpp src/favourite_picker.hpp
+rhmiapp/libNbtAad.so: rhmiapp/nbt_aad_app.cpp rhmiapp/overlay_watch.hpp src/favourite_colour.hpp src/favourite_picker.hpp
 	@echo [BUILD] PluginApp $@
-	$(PLUGIN_CXX) $(PLUGIN_CXXFLAGS) -shared -Wl,-soname,libNbtAad.so -o $@ $(RHMI_SRCS) $(RHMI_LIBS) -Wl,--allow-shlib-undefined -lang-c++
+	$(PLUGIN_CXX) $(PLUGIN_CXXFLAGS) -shared -Wl,-soname,libNbtAad.so -o $@ rhmiapp/nbt_aad_app.cpp $(LOCAL_RHMI_SRCS) $(RHMI_LIBS) -Wl,--allow-shlib-undefined -lang-c++
 	@echo [DONE] Built $@ - install with NbtAad.manifest, NbtAad.xml, NbtAad_ALL_*.zip into Plugins/NbtAad
 
 .PHONY: plugin
@@ -183,7 +175,7 @@ volcap: tools/volcap.cpp src/dsi_client.cpp src/dsi_client.hpp src/most/ids.hpp 
 
 clean:
 	@echo [CLEAN] Removing object files and binaries
-	rm -f $(OBJS) $(OBJS:.o=.d) $(TARGET) test_display test_controls test_lm_layer plugin/libhmiaad.so plugin/plugin_check rhmiapp/libNbtAad.so wfd_probe vinprobe pf_aa hudprobe
+	rm -f $(OBJS) $(OBJS:.o=.d) $(TARGET) test_display test_controls plugin/libhmiaad.so plugin/plugin_check wfd_probe vinprobe pf_aa hudprobe
 
 # osdprobe: standalone check that this unit lets us own an LM surface for our own window.
 osdprobe: tools/osdprobe.cpp
@@ -213,3 +205,6 @@ hudprobe: $(HUDPROBE_SRCS) tools/hudprobe_protocol.hpp tools/hudprobe_visual.hpp
 # kdprobe: the supported overlay path -- KD window + EGL/GLES surface (see tools/kdprobe.cpp).
 kdprobe: tools/kdprobe.cpp
 	$(CXX) $(CXXFLAGS) -o $@ tools/kdprobe.cpp -L./lib -lscreen -lKD -lEGL -lGLESv2 -lang-c++ -lm
+
+# Fork-only build extensions; keep upstream target lists unchanged.
+include local.mk

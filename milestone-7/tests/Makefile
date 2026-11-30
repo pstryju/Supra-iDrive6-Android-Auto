@@ -37,10 +37,6 @@ SRC_test_favourite_colour :=
 SRC_test_favourite_picker :=
 SRC_test_aa_sensor_msg     :=
 SRC_test_alt_wifi          := src/wireless_setup.cpp
-SRC_test_env               := src/audio/config.cpp
-SRC_test_lm_layer          :=
-SRC_test_ccs_independent   :=
-SRC_test_entry_key         :=
 SRC_test_ap_candidates     := src/wireless_setup.cpp
 SRC_test_audio_acks        := src/audio/audio_acks.cpp
 SRC_test_audio_backlog     :=
@@ -140,12 +136,14 @@ ARGS_test_ccs_push    := tests/fixtures/controls_2026-10-23_push.txt
 ARGS_test_ccs_input   := tests/fixtures/controls_2026-10-23_push.txt
 ARGS_test_j29_golden  := tests/fixtures/j29_golden.txt
 
+include local.mk
+
 TESTS := $(patsubst SRC_%,%,$(filter SRC_test_%,$(.VARIABLES)))
 
-.PHONY: all check tsan clean $(TESTS) $(addprefix run-,$(TESTS)) run-test_media_payload run-test_aa_proto32 run-test_schema run-test_touch_split run-test_session_touch
+.PHONY: all check tsan clean $(TESTS) $(addprefix run-,$(TESTS)) run-test_media_payload run-test_aa_proto32 run-test_schema
 all: $(TESTS)
 
-check: $(addprefix run-,$(TESTS)) run-test_aa_proto32 run-test_media_payload run-test_schema run-test_favourite_resources run-test_text_ids run-test_rhmi_actions run-test_settings_refresh run-test_touch_split run-test_session_touch tsan
+check: $(addprefix run-,$(TESTS)) run-test_aa_proto32 run-test_media_payload run-test_schema run-test_favourite_resources run-test_text_ids run-test_rhmi_actions run-test_settings_refresh tsan
 	@echo "[CHECK] all host tests passed"
 
 .PHONY: run-test_text_ids
@@ -197,16 +195,7 @@ $(OUT)/test_session_bye: CXXFLAGS += -include stub_cryptor.hpp
 # rhmiapp_fake_appframework.cpp.
 
 # Compiles the payload-boundary block out of aa_session.cpp itself.
-# Both variants bind UDP 30599, so they must not run concurrently under make -j.
-run-test_touch_split: run-test_touch
-	@cd $(ROOT) && TOUCH_SPLIT=1 tests/$(OUT)/test_touch > tests/$(OUT)/test_touch_split.log 2>&1 \
-	  && echo "[PASS] test_touch (split)" || { tail -20 tests/$(OUT)/test_touch_split.log; exit 1; }
-
-run-test_session_touch: $(OUT)/test_session_lifecycle
-	@cd $(ROOT) && NBT_TOUCH_FWD=1 tests/$(OUT)/test_session_lifecycle > tests/$(OUT)/test_session_touch.log 2>&1 \
-	  && echo "[PASS] test_session_lifecycle (touch)" || { tail -20 tests/$(OUT)/test_session_touch.log; exit 1; }
-
-run-test_media_payload: | $(OUT)
+run-test_media_payload:
 	@cd $(ROOT) && python3 tests/test_media_payload.py > tests/$(OUT)/test_media_payload.log 2>&1 \
 	  && echo "[PASS] test_media_payload.py" || { echo "[FAIL] test_media_payload.py"; tail -20 tests/$(OUT)/test_media_payload.log; exit 1; }
 

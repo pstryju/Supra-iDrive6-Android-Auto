@@ -134,6 +134,7 @@
 #include <termios.h>
 
 #include <stdio.h>
+#include "local_build.hpp"
 #include <signal.h>
 #include <unistd.h>
 #include <stdlib.h>
@@ -2261,11 +2262,11 @@ static void onKnobEvent(const nbt::car::CcsEvent& ev, void* user) {
     }
 }
 
-#define NBT_AAD_BUILD "v1.9.125-develop"
+#define NBT_AAD_BUILD "v1.9.125"
 
 // Marker the RHMI app scans for (scanFileFor) to show the daemon version without spawning it:
 // keep the prefix exact.
-extern "C" __attribute__((used)) const char kNbtAadVersionTag[] = "NBT-AAD-VERSION=" NBT_AAD_BUILD;
+extern "C" __attribute__((used)) const char kNbtAadVersionTag[] = "NBT-AAD-VERSION=" NBT_LOCAL_DAEMON_BUILD;
 // ---- log destination ------------------------------------------------------------------------------------------
 // Default: no USB file; stdout (which the iDrive app sends to /dev/null) goes to the RAM log /dev/shmem/nbt-aad.log
 // (5 MB cap, see stdoutToRamOrNull); from a shell it stays on the terminal / the user's redirect. NBT_LOG_FILE=<path> forces a file. The iDrive app's "Save logs to USB" checkbox (flag
@@ -2357,7 +2358,7 @@ static void serviceUsbLog(bool atStart) {
     snprintf(g_usbLogPath, sizeof(g_usbLogPath), "%s", path);
     printf("---- nbt-aad log appended to %s (Save logs to USB, fsync every 2 s) ----\n", path);
     if (!atStart) {
-        printf("  Build: " NBT_AAD_BUILD " (%s %s): USB stick found while running, earlier lines were not saved%s\n",
+        printf("  Build: " NBT_LOCAL_DAEMON_BUILD " (%s %s): USB stick found while running, earlier lines were not saved%s\n",
                __DATE__, __TIME__, g_ramUsed ? " here (see the RAM log)" : "");
         printHuVersion();
     }
@@ -2486,7 +2487,7 @@ int main(int argc, char* argv[]) {
     printf("  NBT-AAD: Native Wireless Android Auto Daemon      \n");
     printf("  Platform: BMW NBT Evo ID6 / Toyota GR Supra (J29) \n");
     printf("  OS: QNX Neutrino RTOS (ARMv7LE)                   \n");
-    printf("  Build: " NBT_AAD_BUILD " (%s %s)\n", __DATE__, __TIME__);
+    printf("  Build: " NBT_LOCAL_DAEMON_BUILD " (%s %s)\n", __DATE__, __TIME__);
     printHuVersion();
     printf("  Files: %s (app %s, settings %s, nbt-aad.env %s)\n", nbt::installName(), nbt::appDir(), nbt::dataDir(),
            nbt::confDir());
