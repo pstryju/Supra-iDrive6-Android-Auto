@@ -213,6 +213,12 @@ w zwyklej sesji SSH, po sprawdzeniu fingerprintu.
 Parametry: -EvoHost, -Port, -User, -IdentityFile,
 -PayloadDirectory, -WithTools. Instalator wymaga uprawnien root.
 SSH zachowuje weryfikacje klucza hosta; SCP uzywa trybu legacy (-O).
+Jesli `scp` jest juz w PATH na HU, skrypt uzywa go bez zmian. Gdy go brakuje,
+przesyla `tools/scp` surowym strumieniem SSH do katalogu staging i uruchamia
+tam `scp -t` na czas kopiowania paczki. Nie zmienia `/usr/bin` ani PATH.
+Tymczasowa binarka jest usuwana przed remount ro, takze przy bledzie instalacji;
+po bledzie transferu skrypt probuje usunac ja przez osobne SSH.
+Pelny build dolacza dostarczona binarke ARM z `tools/scp` do `build/tools/scp`.
 QNX na Evo nie obsluguje katalogow w /dev/shmem. Skrypt przelacza /fs/sda0
 na rw, wysyla pliki do unikalnego katalogu /fs/sda0/var/tmp/nbt-aad-upload-*
 i uruchamia install.sh. Pulapka powloki przywraca ro po instalacji, takze

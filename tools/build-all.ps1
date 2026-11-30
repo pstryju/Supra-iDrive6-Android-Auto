@@ -136,6 +136,12 @@ try {
     $exportedPaths.Add('install.sh')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'deploy-evo.ps1') -Destination (Join-Path $staging 'deploy-evo.ps1')
     $exportedPaths.Add('deploy-evo.ps1')
+    $bootstrapScp = Join-Path $PSScriptRoot 'scp'
+    if (Test-Path -LiteralPath $bootstrapScp) {
+        Assert-ArmBinary -Path $bootstrapScp -ExpectedElfType 2
+        Copy-Item -LiteralPath $bootstrapScp -Destination (Join-Path $staging 'tools/scp')
+        $exportedPaths.Add('tools/scp')
+    }
 
     $hashes = foreach ($relativePath in $exportedPaths) {
         $hash = Get-FileHash -LiteralPath (Join-Path $staging $relativePath) -Algorithm SHA256
