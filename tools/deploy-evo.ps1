@@ -15,7 +15,7 @@ $ErrorActionPreference = 'Stop'
 $sshExe = (Get-Command ssh.exe -ErrorAction Stop).Source
 $scpExe = (Get-Command scp.exe -ErrorAction Stop).Source
 $PayloadDirectory = (Resolve-Path -LiteralPath $PayloadDirectory).Path
-$files = @('install.sh', 'nbt-aad', 'libNbtAad.so', 'NbtAad.xml',
+$files = @('install.sh', 'nbt-aad', 'kombi-player', 'libNbtAad.so', 'NbtAad.xml',
     'NbtAad_ALL_Texts.zip', 'NbtAad_ALL_Images.zip', 'NbtAad.manifest')
 foreach ($name in $files) {
     $item = Get-Item -LiteralPath (Join-Path $PayloadDirectory $name)

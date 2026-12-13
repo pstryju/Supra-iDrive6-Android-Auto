@@ -65,6 +65,7 @@ build/
   deploy-evo.ps1
   install.sh
   nbt-aad
+  kombi-player
   libNbtAad.so
   NbtAad.manifest
   NbtAad.xml
@@ -101,14 +102,23 @@ wykonaj pelny build.
 
 ## Pelne testy C++ i protokolu na Linuxie w Dockerze
 
-Uzywamy obrazu `nbt-host-tests-full`. Nie wymaga licencji QNX ani auta.
-Zawiera g++, OpenSSL, Pythona, protoc, toolchain 32-bit i ThreadSanitizer.
+Pelny zestaw uzywa obrazu `nbt-host-tests-video`, rozszerzajacego
+`nbt-host-tests-full` o FFmpeg (z libx264) i pkg-config dla testow mapy licznika.
+Nie wymaga licencji QNX ani auta. Bazowy obraz zawiera g++, OpenSSL, Pythona,
+protoc, toolchain 32-bit i ThreadSanitizer. Jednorazowe zbudowanie rozszerzenia:
 
 ```powershell
-& $dockerExe image inspect nbt-host-tests-full --format '{{.Id}}'
+@'
+FROM nbt-host-tests-full
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ffmpeg pkg-config && rm -rf /var/lib/apt/lists/*
+'@ | & $dockerExe build -t nbt-host-tests-video -
+```
+
+```powershell
+& $dockerExe image inspect nbt-host-tests-video --format '{{.Id}}'
 & $dockerExe run --rm --network none --security-opt seccomp=unconfined `
     --mount "type=bind,source=$repoPath,target=/repo,readonly" `
-    nbt-host-tests-full sh -c 'cp -R /repo/milestone-7 /tmp/tests && cd /tmp/tests && sh /repo/tools/test-host.sh -j4'
+    nbt-host-tests-video sh -c 'cp -R /repo/milestone-7 /tmp/tests && cd /tmp/tests && sh /repo/tools/test-host.sh -j4'
 if ($LASTEXITCODE -ne 0) { throw 'Testy regresji nie przeszly.' }
 ```
 
@@ -156,7 +166,8 @@ sa pomijane. Te testy nie lacza sie z autem.
 
 ## Instalacja z pendrive
 
-Do aktualnej instalacji potrzebne jest szesc plikow aplikacji i install.sh.
+Do aktualnej instalacji potrzebne jest siedem plikow aplikacji i install.sh,
+w tym `kombi-player` obok `nbt-aad` (mapa i karta multimediow na liczniku).
 Skopiuj caly katalog build na USB i na hu-omap jako root wykonaj:
 
 ```sh

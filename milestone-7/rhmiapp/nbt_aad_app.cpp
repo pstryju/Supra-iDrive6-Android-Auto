@@ -11,9 +11,17 @@
 //                                       the row reads "Connecting..." / "Open Android Auto" with the daemon state
 //   Force Stop          (raAction 22) - "quit", then SIGTERM after 3 s, SIGKILL after 10 s
 //   Restart             (raAction 23) - Force Stop, then Start
-//   Settings            (hmiAction 80 -> hmiState 14) - the checkboxes (rhmiapp-39: they were rows of hmiState 10
-//                                       before, which kept the menu long); the app refreshes their models on focus
+//   Settings            (hmiAction 80 -> hmiState 14) - five rows, one per submenu: Connection, Audio, Screen &
+//                                       controls, Cluster & HUD, Diagnostics. Each is a child state of 14, so BACK
+//                                       returns to it; the checkboxes and the deeper pages that used to sit on one
+//                                       flat page live there (rhmiapp-39: they were rows of hmiState 10 before, which
+//                                       kept the menu long; rhmiapp-107 split the page). The app refreshes the rows of
+//                                       whichever page iDrive shows, on that page's focus notification
 //   About               (hmiAction 25 -> hmiState 12) - one Richtext text, XML only
+//   Restart iDrive      (raAction 490, Settings > Diagnostics) - reboots the head unit through
+//                                       OnOffDSICommander ecureset;
+//                                       two presses, refused while moving / during a software update
+//                                       (rhmiapp/idrive_reboot.hpp; docs/idrive-reboot.md)
 // When the phone connects after Start, the app sends iDrive back to the main menu (focusEvent 50 -> NativeStateID 1,
 // the way BMW's ActiveSeating leaves its own screen), so stray knob presses under the Android Auto overlay land
 // there and not on Force Stop / Restart. Those two rows are also ignored while the overlay is up.
@@ -52,6 +60,7 @@
 #include <new>
 #include <sys/stat.h>
 #include <spawn.h>
+#include <dirent.h>
 #include <sys/wait.h>
 #include <dlfcn.h>
 #ifndef RTLD_DEFAULT
@@ -69,17 +78,23 @@
 #include "overlay_watch.hpp"
 #include "home_shortcut.hpp"
 #include "entry_key.hpp"
+#include "../src/cluster/video_settings.hpp"
+#include "../src/nbt_env.hpp"       // navApproachMenuChoice: what the Show directions page shows = what nbt-aad applies
 #include "settings_watch.hpp"   // restart after a Settings change (rhmiapp-68)
+#include "idrive_reboot.hpp"    // "Restart iDrive" row: confirmation + guard logic (host-tested)
 #include "../src/favourite_colour.hpp"
 #include "../src/status_hint.hpp"
 #include <vector>
 #ifdef __QNX__
+#include <sys/procfs.h>
+#include <devctl.h>
+#include <limits.h>
 #include <sys/slog.h>
 #include <sys/slogcodes.h>
 #include <string>
 #endif
 
-#define NBT_AAD_APP_VERSION "rhmiapp-102 (" __DATE__ " " __TIME__ ")"
+#define NBT_AAD_APP_VERSION "rhmiapp-107 (" __DATE__ " " __TIME__ ")"
 
 extern char** environ;
 
@@ -222,6 +237,8 @@ const char* const kDaemonLog  = "/dev/null";               // the daemon opens i
 const unsigned    kEntryAction = 2;          // <entryButton action="2"> / <raAction id="2"/> in NbtAad.xml
 const char* const kGearProperty = "driving.gear";   // CDS property (libhmiremoting.so property table)
 const char* const kGearFile    = "/dev/shmem/nbt-aad-gear";
+const char* const kTunerProps[2] = { "entertainment.tuner.statusCurrentSource", "entertainment.tuner.statusMetaInfo" };
+const char* const kTunerFile       = "/dev/shmem/nbt-aad-tuner";
 // Park Distance Control / park assist state (libhmiremoting: CAN ParkingFunctions PDCStatus, published as
 // {"PDCStatus":%d}). It changes when the driver presses the park-assist button as well as in reverse.
 const char* const kPdcProperty = "sensors.PDCStatus";
@@ -238,14 +255,29 @@ const unsigned    kEntryTextModel = 3;       // <entryButton model="3"> = textId
 const unsigned    kTextDefault    = 1;       // "Android Auto"           (NbtAad_ALL_Texts.zip, make_db.py)
 const unsigned    kTextConnecting = 2;       // "Android Auto: Connecting..."
 const unsigned    kStatusPollMs   = 1000;
-// Android Auto menu (NbtAad.xml): hmiState 10 with three rows, plus the Settings row (hmiState 14, the checkboxes)
-// and the About row (hmiState 12). Both sub-pages are pure XML (hmiAction 80 / 25); only the Settings page has a focus
-// handler here, to refresh the twelve checkbox models whenever it is shown.
+// Android Auto menu (NbtAad.xml): hmiState 10 with three rows, plus the Settings row (hmiState 14, the hub of the
+// five Settings submenus) and the About row (hmiState 12). All of it is pure XML navigation (hmiAction 80 / 25 /
+// 1555-1559); the focus handlers here only refresh the models of the page iDrive shows, so a box reads the saved flag
+// the moment its page opens, however it was reached.
 const unsigned    kMenuState      = 10;      // <hmiState id="10">
-const unsigned    kSettingsState  = 14;      // <hmiState id="14" parentId="10">, "Settings": the checkboxes
+const unsigned    kSettingsState  = 14;      // <hmiState id="14" parentId="10">, "Settings": the five submenu rows
+// The five Settings submenus (rhmiapp-107), each a child state of 14 so BACK lands back on Settings. They are the last
+// states in NbtAad.xml: the framework numbers plugin states 50000 + XML order, so 10 (50000) and 13 (50002) must not
+// move and every page added here sits above them.
+const unsigned    kSettingsConnState    = 22;  // <hmiState id="22" parentId="14">, "Connection"
+const unsigned    kSettingsAudioState   = 23;  // <hmiState id="23" parentId="14">, "Audio"
+const unsigned    kSettingsScreenState  = 24;  // <hmiState id="24" parentId="14">, "Screen & controls"
+const unsigned    kSettingsClusterState = 25;  // <hmiState id="25" parentId="14">, "Cluster & HUD"
+const unsigned    kSettingsDiagState    = 26;  // <hmiState id="26" parentId="14">, "Diagnostics"
 const unsigned    kActStart       = 21;      // <raAction id="21"/> row "Start Android Auto"
 const unsigned    kActStop        = 22;      // <raAction id="22"/> row "Force Stop"
 const unsigned    kActRestart     = 23;      // <raAction id="23"/> row "Restart"
+// "Restart iDrive" (raAction 490) on the Settings page: the head unit's own ECU reset, two presses. Ids are in
+// the raAction / textIdModel / component namespaces respectively (they share numbers in NbtAad.xml, so 490-495
+// were checked in each pool separately).
+const unsigned    kActIreboot     = 490;
+const unsigned    kIrebootRowModel = 491;    // textIdModel: 54 idle / 55 "press again" / 56 "restarting"
+const unsigned    kIrebootButton  = 492;
 const unsigned    kStartRowModel  = 31;      // textIdModel of the Start row
 // Status wording (rhmiapp-98): the entry row and the Start row say what nbt-aad is doing. Static text ids, because
 // those rows are textIdModels; the daemon's status token picks which one.
@@ -338,8 +370,9 @@ const unsigned    kVehicleModels[5]  = { 450, 451, 452, 453, 454 };
 const unsigned    kVehicleState      = 18;
 const unsigned    kStatusModel       = 430;
 std::string g_vehicleAtEntry;
-const unsigned    kClusterModels[4]  = { 401, 402, 403, 455 };
-const char* const kClusterValues[4]  = { "j29", "6wa", "6wb", "6wa-f15" };
+const unsigned    kClusterModels[]  = { 401, 402, 403, 455, 483 };
+const char* const kClusterValues[]  = { "j29", "6wa", "6wb", "6wa-f15", "6wa-f30" };
+const int kClusterCount = sizeof(kClusterValues) / sizeof(kClusterValues[0]);
 const unsigned    kAboutText       = 17;
 // "Save logs to USB" checkbox (rhmiapp-10): <checkbox action="26" model="38"> in hmiState 14, flag
 // usblog (nbt::usblog). Off = no log files at all; on = both logs on the first /mnt/umass* stick.
@@ -420,22 +453,45 @@ const unsigned    kActPfCheck      = 136;
 const unsigned    kActPfUninstall  = 137;
 const unsigned    kPfRowModel[3]   = { 134, 138, 139 };   // textIdModels: install, check, uninstall
 
-// Version page (hmiState 15) and the "Show directions at any distance" checkbox (rhmiapp-55-navset)
+// Version page (hmiState 15)
 const unsigned    kVersionState     = 15;
 const unsigned    kVersionRowAction = 81;    // hmiAction 81 -> state 15
 const unsigned    kVersionRowModel  = 165;   // textIdModel "Version"
 const unsigned    kDaemonVerModel   = 163;   // raDataModel Richtext: daemon build tag
 const unsigned    kAppVerModel      = 164;   // raDataModel Richtext: this app
-const unsigned    kActAnyDist       = 167;   // checkbox raAction
-const unsigned    kAnyDistModel     = 170;   // raBoolModel (checkbox state)
-const unsigned    kAnyDistTextModel = 168;   // textIdModel (checkbox label)
-const char* const kAnyDistFlag      = "kombi-nav-anydist";
+// "Show directions" page (state 27, from Cluster & HUD by hmiAction 1610): when the next maneuver shows in the
+// cluster and the HUD, NBT_KOMBI_NAV_APPROACH's four values as radio buttons (actions 1614..1617, models
+// 1618..1621). The choice is one word in the data dir file kombi-nav-approach (nbt_env.hpp kNavApproachFileName),
+// read by nbt-aad at start (cluster/nav_core.cpp approachFromEnv); NBT_KOMBI_NAV_APPROACH / _MI in nbt-aad.env win.
+// It replaces the checkbox "Show directions at any distance" (rhmiapp-55-navset): that one's flag still means
+// "At any distance" until a choice is made here, and every pick removes it.
+const unsigned    kNavApproachState = 27;
+const char* const kNavApproachValues[] = { "idrive", "time", "distance", "off" };
+const unsigned    kNavApproachModels[] = { 1618, 1619, 1620, 1621 };
+const int         kNavApproachCount = sizeof(kNavApproachValues) / sizeof(kNavApproachValues[0]);
+const char* const kAnyDistFlag      = nbt::kNavAnyDistFlagName;
 // "Song title in gauge cluster", off by default: <checkbox action="470" id="473" model="471" textModel="472">. Flag
 // read by nbt-aad once a second (kombi_nav, cluster/nav_core.hpp mediaEnabledNow()): the song the phone plays is
 // the cluster's idle text (the 6WA's street line) while no turn is up. NBT_KOMBI_MEDIA in nbt-aad.env wins.
 const unsigned    kActKombiMedia    = 470;
 const unsigned    kKombiMediaModel  = 471;
 const char* const kKombiMediaFlag   = "kombi-media";
+// "Day and time when no song plays" on the Cluster panel page (state 20, opened from Settings by hmiAction 1530):
+// <checkbox action="1533" id="1536" model="1534" textModel="1535">. Flag file kombi-clock, read by nbt-aad every
+// second (cluster/nav_core.cpp); NBT_KOMBI_CLOCK in nbt-aad.env wins. The song title box moved to that page too.
+const unsigned    kClusterPanelState = 20;
+const unsigned    kActKombiClock    = 1533;
+const unsigned    kKombiClockModel  = 1534;
+const char* const kKombiClockFlag   = "kombi-clock";
+// "Media card instead of map (no route)" on the Cluster panel page: <checkbox action="1543" model="1544">, flag
+// kombi-card. Its style on the Media card style page (state 21, from Settings by hmiAction 1540): radio 1547
+// "Minimal" (model 1551) / 1548 "Square art" (model 1552), the flag kombi-card-square = square art. nbt-aad reads
+// both every second (cluster/video/bridge.cpp); NBT_KOMBI_CARD / NBT_KOMBI_CARD_STYLE in nbt-aad.env win.
+const unsigned    kMediaCardStyleState = 21;
+const unsigned    kActKombiCard     = 1543;
+const unsigned    kKombiCardModel   = 1544;
+const char* const kKombiCardFlag    = "kombi-card";
+const char* const kKombiCardSquareFlag = "kombi-card-square";
 // "Switch 2 Finger Gesture to Mute", off by default: <checkbox action="474" id="477" model="475" textModel="476">.
 // Off: in native audio nbt-aad turns the two-finger gesture into next track. On: it sends nothing (two fingers is set
 // to mute in iDrive, which mutes by itself). Flag read by nbt-aad at every gesture (src/nbt_env.hpp
@@ -457,7 +513,16 @@ const char* const kNavPromptMixFlag = "nav-prompt-mix";
 const unsigned    kActBrowserEnt    = 486;
 const unsigned    kBrowserEntModel  = 487;
 const char* const kBrowserEntFlag   = "no-browser-ent";
+// "Show iDrive radio in Android Auto", off by default: <checkbox action="496" id="499" model="497" textModel="498">.
+// Ticked = the flag file exists = nbt-aad advertises car local media (channel 18) and the iDrive radio (DAB and FM)
+// shows in the Android Auto media tile (src/radio/radio_tile_config.hpp radioTileEnabled(), read once when the daemon
+// starts, so leaving Settings restarts it). NBT_RADIO_TILE in nbt-aad.env wins either way.
+const unsigned    kActRadioTile    = 496;
+const unsigned    kRadioTileModel  = 497;
+const char* const kRadioTileFlag   = "radio-tile";
 const unsigned    kActNoLog         = 173;   // "Disable logging (performance test)" checkbox
+const unsigned    kKombiVideoRow    = 1491;
+const unsigned    kMapProfileState  = 19;
 const unsigned    kNoLogModel       = 175;   // raBoolModel
 const unsigned    kActSpeechBt      = 174;   // "Prompts on car radio (BT, beta)" checkbox
 const unsigned    kSpeechBtModel    = 177;   // raBoolModel
@@ -535,7 +600,11 @@ bool appLogPath(char* out, size_t n) {
         char stick[128];
         if (nbt::usblog::enabled() && nbt::usblog::findStick(stick, sizeof(stick))) {
             if (!g_appLogRotated) {                       // size check once per HMI run
-                nbt::usblog::logPath(g_appLogPath, sizeof(g_appLogPath), stick, nbt::usblog::kAppName);
+                char keep[16];
+                nbt::usblog::logPath(g_appLogPath, sizeof(g_appLogPath), stick, nbt::usblog::kAppName,
+                                     nbt::usblog::kMaxBytes,
+                                     nbt::usblog::keepCount(envFileText("NBT_USB_LOG_KEEP", keep, sizeof(keep))
+                                                                ? keep : NULL));
                 g_appLogRotated = true;
             } else {
                 snprintf(g_appLogPath, sizeof(g_appLogPath), "%s/%s", stick, nbt::usblog::kAppName);
@@ -634,6 +703,76 @@ bool fileExists(const char* p) {
 // ---- launching the daemon (same as plugin/nbt_aad_plugin.cpp) ---------------------------------------------------
 time_t g_lastLaunch = 0;
 
+struct DaemonIdentity { pid_t pid; uint64_t started; };
+DaemonIdentity g_launchedDaemon = { 0, 0 };
+DaemonIdentity g_stoppingDaemon = { 0, 0 };
+
+bool sameDaemonIdentity(const DaemonIdentity& a, const DaemonIdentity& b) {
+    return a.pid > 1 && a.started != 0 && a.pid == b.pid && a.started == b.started;
+}
+
+bool daemonExecutablePath(const char* kernelPath, char* path, size_t size) {
+    if (!kernelPath || !kernelPath[0] || !path || size < 2) return false;
+    // QNX MAPDEBUG_BASE returns a kernel-root-relative name, not a name relative to HmiMain3D's cwd.
+    int n = snprintf(path, size, "%s%s", kernelPath[0] == '/' ? "" : "/", kernelPath);
+    return n > 0 && (size_t)n < size;
+}
+
+enum DaemonIdentityResult { IDENTITY_UNAVAILABLE, IDENTITY_VERIFIED, IDENTITY_OTHER };
+
+// procfs/maps can disappear before kill(pid, 0) observes exit. Only positive identity evidence means "other".
+DaemonIdentityResult queryDaemonIdentity(int pid, DaemonIdentity& out, const DaemonIdentity* captured = NULL) {
+    out.pid = 0;
+    out.started = 0;
+    if (pid <= 1) return IDENTITY_UNAVAILABLE;
+#ifdef __QNX__
+    char path[48];
+    snprintf(path, sizeof(path), "/proc/%d/as", pid);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return IDENTITY_UNAVAILABLE;
+    procfs_info info;
+    struct { procfs_debuginfo info; char path[PATH_MAX]; } map;
+    memset(&info, 0, sizeof(info));
+    memset(&map, 0, sizeof(map));
+    bool infoOk = devctl(fd, DCMD_PROC_INFO, &info, sizeof(info), 0) == EOK;
+    if (!infoOk || !info.start_time) { close(fd); return IDENTITY_UNAVAILABLE; }
+    out.pid = info.pid;
+    out.started = info.start_time;
+    if (info.pid != pid || (captured && !sameDaemonIdentity(*captured, out))) {
+        close(fd);
+        return IDENTITY_OTHER;
+    }
+    bool mapOk = devctl(fd, DCMD_PROC_MAPDEBUG_BASE, &map, sizeof(map), 0) == EOK;
+    close(fd);
+    struct stat expected, actual;
+    char executable[PATH_MAX + 1];
+    if (!mapOk || !map.info.path[0] ||
+        !daemonExecutablePath(map.info.path, executable, sizeof(executable)) ||
+        stat(nbt::daemonPath(), &expected) != 0 || stat(executable, &actual) != 0) return IDENTITY_UNAVAILABLE;
+    if (expected.st_dev != actual.st_dev || expected.st_ino != actual.st_ino) return IDENTITY_OTHER;
+    return IDENTITY_VERIFIED;
+#else
+    (void)captured;
+    return IDENTITY_UNAVAILABLE;
+#endif
+}
+
+// A state-file PID, or a PID retained from spawn(), is not enough to signal a process after PID reuse.
+bool readDaemonIdentity(int pid, DaemonIdentity& out) {
+    return queryDaemonIdentity(pid, out) == IDENTITY_VERIFIED;
+}
+
+bool pidAlive(int pid);
+
+bool launchedDaemonAlive(DaemonIdentity& out) {
+    DaemonIdentityResult identity = queryDaemonIdentity((int)g_launchedDaemon.pid, out, &g_launchedDaemon);
+    if (identity == IDENTITY_VERIFIED) return true;
+    if (identity == IDENTITY_UNAVAILABLE && pidAlive((int)g_launchedDaemon.pid)) return false;
+    g_launchedDaemon.pid = 0;
+    g_launchedDaemon.started = 0;
+    return false;
+}
+
 pid_t launchDaemon() {
     time_t now = time(NULL);
     if (g_lastLaunch && now - g_lastLaunch < 3) { alog("launch ignored (pressed again within 3 s)"); return -1; }
@@ -699,8 +838,11 @@ pid_t launchDaemon() {
     close(in);
     close(out);
     if (pid < 0) alog("launch: spawn %s failed (errno %d)", nbt::daemonPath(), e);
-    else alog("launch: started %s pid %d (%d env overrides, output -> %s)", nbt::daemonPath(), (int)pid, nb,
-              kDaemonLog);
+    else {
+        if (!readDaemonIdentity((int)pid, g_launchedDaemon))
+            alog("launch: cannot verify spawned pid %d; state/control port must identify it", (int)pid);
+        alog("launch: started %s pid %d (%d env overrides, output -> %s)", nbt::daemonPath(), (int)pid, nb, kDaemonLog);
+    }
     return pid;
 }
 
@@ -806,6 +948,35 @@ bool onPdcChanged(void* /*app*/, const bmw::BasicString<unsigned short>& value) 
         snprintf(msg, sizeof(msg), "pdc %d", pdc);
         sendToDaemon(msg);
     }
+    return true;
+}
+
+nbt::CdsTunerMerge g_tunerMerge;
+std::string g_tunerSent;
+
+void publishTuner() {
+    if (!g_tunerMerge.hasSource()) return;
+    nbt::CdsTuner t = g_tunerMerge.current();
+    std::string record = nbt::cdsTunerRecord(t);
+    if (record == g_tunerSent) return;
+    g_tunerSent = record;
+    alog("CDS tuner -> src %s play %s sid %u station '%s' title '%s' artist '%s'",
+         t.src.empty() ? "-" : t.src.c_str(), t.play.empty() ? "-" : t.play.c_str(), (unsigned)t.sid,
+         t.station.c_str(), t.title.c_str(), t.artist.c_str());
+    FILE* f = fopen(kTunerFile, "w");
+    if (f) { fputs(record.c_str(), f); fclose(f); }
+    sendToDaemon(record.c_str());
+}
+
+bool onTunerSource(void* /*app*/, const bmw::BasicString<unsigned short>& value) {
+    nbt::cdsTunerSource(g_tunerMerge, nbt::cdsUtf8(value.raw()).c_str());
+    publishTuner();
+    return true;
+}
+
+bool onTunerMeta(void* /*app*/, const bmw::BasicString<unsigned short>& value) {
+    nbt::cdsTunerMeta(g_tunerMerge, nbt::cdsUtf8(value.raw()).c_str());
+    publishTuner();
     return true;
 }
 
@@ -1010,6 +1181,14 @@ void runnableRun(void* /*self*/) {
             alog("CDS handler for %s registered", kCallProps[i]);
         }
     }
+    for (int i = 0; i < 2; ++i) {
+        bmw::BasicString<char> prop(kTunerProps[i]);
+        bmw::CdsDelegate d;
+        d.object = g_runApp;
+        d.stub = i == 0 ? &onTunerSource : &onTunerMeta;
+        g_runApp->cdsAddPropertyChangedEventHandler(prop, 0, d);
+        alog("CDS handler for %s registered", kTunerProps[i]);
+    }
 }
 
 void subscribeGear(bmw::PluginApp* app) {
@@ -1042,6 +1221,7 @@ struct DaemonState {
                         // 4 = same, another car control in the last 3 s; 5 = same, only the knob turned / pushed (v1.9.19+)
     bool favouritePeek; // optional fourth field: temporarily reveal the native favourite preview
     uint32_t srcBuildMs; // optional sixth field (v1.9.124+): nbt-aad's last audio source build, nowMs() clock; 0 = none
+    DaemonIdentity identity; // verified executable + kernel start time, never inferred from the UDP port
 };
 
 bool pidAlive(int pid) {
@@ -1108,7 +1288,25 @@ bool controlPortBusy(bool wait = false) {
     return s_pongMs && (uint32_t)(nowMs() - s_pongMs) < 3000u;
 }
 
-// pid > 0: running with a known pid. pid == -1: running (control port taken) but no usable state file.
+// Is anything bound to the daemon's control port right now? Non-blocking and side-effect free: nbt-aad binds
+// 127.0.0.1:52790 (without SO_REUSEADDR) in ctlClaimOrForward() before it touches the screen, so a bind that
+// succeeds here means no daemon holds the port. The probe socket is closed immediately and never receives, so it
+// cannot take a pong away from a running daemon. Only an explicit EADDRINUSE counts as "taken"; any other error
+// says nothing about the daemon, so it must not be read as an exit (#401 review F2).
+bool controlPortBound() {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return true;                             // cannot tell: assume alive
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_port = htons(kDaemonCtlPort);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    bool taken = bind(fd, (struct sockaddr*)&a, sizeof(a)) != 0 && errno == EADDRINUSE;
+    close(fd);
+    return taken;
+}
+
+// pid > 0: verified daemon. pid == -1: alive/control-port busy, but identity cannot currently authorize signals.
 // fresh = true: wait up to 200 ms for the control-port answer (driver actions only; see controlPortBusy).
 DaemonState readDaemonState(bool fresh = false) {
     DaemonState d;
@@ -1117,6 +1315,8 @@ DaemonState readDaemonState(bool fresh = false) {
     d.overlay = 0;
     d.favouritePeek = false;
     d.srcBuildMs = 0;
+    d.identity.pid = 0;
+    d.identity.started = 0;
     FILE* f = fopen(kStateFile, "r");
     if (f) {
         char st[24] = "";
@@ -1124,7 +1324,7 @@ DaemonState readDaemonState(bool fresh = false) {
         unsigned mask = 0, srcBuild = 0;
         int n = fscanf(f, "%23s %d %d %d %u %u", st, &pid, &ov, &favourite, &mask, &srcBuild);
         fclose(f);
-        if (n >= 2 && pidAlive(pid)) {
+        if (n >= 2 && readDaemonIdentity(pid, d.identity)) {
             strcpy(d.state, st);
             d.pid = pid;
             d.overlay = (n >= 3) ? ov : 0;
@@ -1132,6 +1332,18 @@ DaemonState readDaemonState(bool fresh = false) {
             d.srcBuildMs = n >= 6 ? (uint32_t)srcBuild : 0u;
             return d;
         }
+    }
+    if (launchedDaemonAlive(d.identity)) {
+        strcpy(d.state, "starting");
+        d.pid = (int)d.identity.pid;
+        return d;
+    }
+    if (g_launchedDaemon.pid > 1) {                     // alive spawn, temporarily unreadable: do not launch a duplicate
+        strcpy(d.state, "starting");
+        d.pid = -1;
+        d.identity.pid = 0;
+        d.identity.started = 0;
+        return d;
     }
     if (controlPortBusy(fresh)) {
         static bool s_logged = false;
@@ -1161,6 +1373,9 @@ pid_t g_stopPid = 0;
 time_t g_stopTime = 0;
 int g_stopStage = 0;           // 0 quit sent, 1 SIGTERM sent, 2 SIGKILL sent
 bool g_restartAfterStop = false;
+// Unverified pid (g_stopPid < 0): exit has to be proven by the control port instead of by pidAlive().
+bool g_stopSawPort = false;    // the daemon held UDP 52790 during this stop (so "port free" really means gone)
+time_t g_stopSilentSince = 0;  // first poll that saw the port free; 0 = it answered on the last poll
 
 // Where to go once connected: NBT_MENU_RETURN in nbt-aad.env = home (default) | media | off.
 unsigned menuReturnEvent() {
@@ -1218,11 +1433,13 @@ uint32_t nowMs() {
 }
 
 // NBT_AA_WARN_IGNORE=20,1856 in nbt-aad.env: iDrive contexts that never make Android Auto step aside (screens Android
-// Auto already shows itself: messages, calls, now playing, traffic...). Read once.
+// Auto already shows itself: messages, calls, now playing, traffic...). Read once. 523 and 1325 are always on it.
 void owInit() {
     static bool s_done = false;
     if (s_done) return;
     s_done = true;
+    for (unsigned i = 0; i < sizeof(nbt::kRadioFollowCtx) / sizeof(nbt::kRadioFollowCtx[0]); ++i)
+        g_ow.addIgnore(nbt::kRadioFollowCtx[i]);
     FILE* f = openDaemonEnv();
     char line[160];
     char list[160] = "";
@@ -1238,8 +1455,89 @@ void owInit() {
         p = e;
     }
     list[strcspn(list, "\r\n")] = 0;
-    alog("warnings: iDrive screens that come up on their own over Android Auto make it step aside until they close%s%s",
-         list[0] ? "; never for contexts " : "", list);
+    alog("warnings: iDrive screens that come up on their own over Android Auto make it step aside until they close; "
+         "never for the radio pages 523,1325%s%s", list[0] ? " or contexts " : "", list);
+}
+
+// ---- radio page raised by an AF switch (#234), iDrive notices that come and go (#426) ----------------------------
+// Put iDrive straight back on state 13. CDS reports the page just before state 13 loses the focus, so if it still has
+// it, onAaFocus() does the re-hold.
+void fireHold(bmw::PluginApp* app, const char* why);
+nbt::RadioRehold g_radioRehold;
+uint32_t g_radioPendingMs = 0;
+int g_radioPendingVc = 0;
+uint32_t g_keepSeenMs = 0;     // the last hmi.graphicalContext was a radio page / kept notice, at this time (0 = not)
+int g_keepSeenVc = 0;
+
+// NBT_AA_CAR_KEEP (see nbt::KeepList): read once from nbt-aad.env.
+const nbt::KeepList& carKeep() {
+    static nbt::KeepList s_keep;
+    static bool s_done = false;
+    if (!s_done) {
+        s_done = true;
+        FILE* f = openDaemonEnv();
+        char line[160];
+        bool set = false;
+        char list[160] = "";
+        while (f && fgets(line, sizeof(line), f)) {
+            if (strncmp(line, "NBT_AA_CAR_KEEP=", 16) == 0) { set = true; snprintf(list, sizeof(list), "%s", line + 16); }
+        }
+        if (f) fclose(f);
+        list[strcspn(list, "\r\n")] = 0;
+        if (set) s_keep.parse(list);
+        char ids[96] = "";
+        for (int i = 0; i < s_keep.size(); ++i) {
+            size_t k = strlen(ids);
+            snprintf(ids + k, sizeof(ids) - k, "%s%d", i ? "," : "", s_keep.at(i));
+        }
+        alog("car screen: iDrive notices that come and go by themselves keep Android Auto on screen: %s%s",
+             ids[0] ? ids : "none", set ? " (NBT_AA_CAR_KEEP)" : "");
+    }
+    return s_keep;
+}
+
+const char* keepKind(int vc) { return nbt::radioFollowPage(vc, "") ? "radio page" : "notice"; }
+
+bool radioReholdOk(const DaemonState& d) {
+    return g_runApp && g_holding && !g_popupAside && !callActive() && g_lastGear != kReverseGear && !pdcOwnsScreen() &&
+           d.pid > 0 && d.overlay && !d.favouritePeek && !strcmp(d.state, "connected");
+}
+
+// False when the guard refused (more than kMax in kWindowMs): the status poll's usual rules decide then.
+bool reholdOverRadio(int vc) {
+    if (!g_radioRehold.allow(nowMs())) {
+        static uint32_t s_logged = 0;
+        if (!s_logged || (uint32_t)(nowMs() - s_logged) > 30000u) {
+            s_logged = nowMs();
+            alog("hold: iDrive raised %s %d more than %d times in %u s: leaving it to the status poll", keepKind(vc), vc,
+                 nbt::RadioRehold::kMax, (unsigned)(nbt::RadioRehold::kWindowMs / 1000));
+        }
+        return false;
+    }
+    char why[112];
+    if (nbt::radioFollowPage(vc, ""))
+        snprintf(why, sizeof(why), "iDrive raised its radio page %d by itself (station follow): Android Auto keeps the "
+                 "screen", vc);
+    else
+        snprintf(why, sizeof(why), "iDrive raised its notice %d by itself: Android Auto keeps the screen", vc);
+    g_holdTries = 0;
+    fireHold(g_runApp, why);
+    return true;
+}
+
+void onRadioPage(int vc, const char* widget, const DaemonState& d, bool input) {
+    g_radioPendingMs = 0;
+    if (g_ow.addIgnore(vc))
+        alog("warnings: iDrive %s %d ('%s') never makes Android Auto step aside (%s)", keepKind(vc), vc, widget,
+             nbt::radioFollowPage(vc, "") ? "station follow" : "NBT_AA_CAR_KEEP");
+    if (input || !radioReholdOk(d)) return;
+    if (g_aaFocused) {
+        g_radioPendingMs = nowMs();
+        if (!g_radioPendingMs) g_radioPendingMs = 1;
+        g_radioPendingVc = vc;
+        return;
+    }
+    reholdOverRadio(vc);
 }
 
 // hmi.graphicalContext: the visible iDrive context. Always logged - that is how the ids for Check Control, the camera
@@ -1325,7 +1623,11 @@ bool onGraphicalContextBody(const bmw::BasicString<unsigned short>& value) {
     // Fed to the overlay watch whether or not iDrive took our state 13 (on some units it never does - F31 bench
     // 2026-11-05 - so the old "popup widget while state 13 is visible" rule waited ~25 s for another path). The step-aside
     // itself is decided on the next status poll (>= 300 ms later), once a hard key's input has reached the state file.
-    if (!warningsOn() || !holdEnabled()) return true;
+    if (!holdEnabled()) return true;
+    const bool radio = nbt::radioFollowPage(vc, widget) || carKeep().has(vc);   // radio page or kept notice (#426)
+    if (radio) { g_keepSeenMs = nowMs() ? nowMs() : 1; g_keepSeenVc = vc; }
+    else if (vc > 0 && vc < 50000) g_keepSeenMs = 0;     // another iDrive screen came after it
+    if (!warningsOn() && !radio) return true;
     owInit();
     DaemonState d = readDaemonState();
     bool aa = d.pid > 0 && d.overlay && !strcmp(d.state, "connected");
@@ -1335,6 +1637,8 @@ bool onGraphicalContextBody(const bmw::BasicString<unsigned short>& value) {
     uint32_t now = nowMs();
     bool knobCounts = !g_aaFocused && (uint32_t)(now - g_aaFocusLostMs) > 500u;
     bool input = aa && (driverInputNow(d) || (knobCounts && knobInputNow(d)));
+    if (radio) onRadioPage(vc, widget, d, input);       // before onContext(): it adds the page to the ignore list
+    if (!warningsOn()) return true;
     g_ow.onContext(vc, nbt::betweenScreens(vc, widget, title), input, aa, now, knobCounts);   // titled = real screen (rhmiapp-51)
     return true;
 }
@@ -1373,6 +1677,14 @@ bool onAaFocus(void*, const bmw::Parcel& p) {
     // iDrive is on our blank state again. The overlay watch only learns that here (hmi.graphicalContext reports state 13
     // as GFXIDENTIFIER_INVALID 50002), so the same iDrive screen opened again counts as a new one.
     if (f) g_ow.onOwnState(nbt::OverlayWatch::kAaState, nowMs());
+    if (!f && g_radioPendingMs) {                        // radio page just before this focus loss (onRadioPage)
+        const bool recent = (uint32_t)(nowMs() - g_radioPendingMs) < 1000u;
+        g_radioPendingMs = 0;
+        if (recent && holdEnabled()) {
+            DaemonState d = readDaemonState();
+            if (radioReholdOk(d) && !driverInputNow(d)) { reholdOverRadio(g_radioPendingVc); return true; }
+        }
+    }
     // MENU went to Android Auto (daemon overlay 3) but iDrive also left for its main menu: come straight back, so the
     // knob does not drive iDrive's main menu under the picture until the next poll.
     if (!f && g_runApp && holdEnabled() && g_holding && !callActive()) {
@@ -1448,6 +1760,13 @@ bool knobInputNow(const DaemonState& d) { return d.overlay == 5; }
 bool driveModeOrDscWithin(int s) {
     time_t now = time(NULL);
     return (g_driveModeChange && now - g_driveModeChange < s) || (g_dscChange && now - g_dscChange < s);
+}
+
+// The status poll's car-screen rules: iDrive is off state 13 (or lost its focus) right after a radio page / kept notice
+// with no driver input: put it back instead of stepping aside. False: not that case, or the re-hold guard refused.
+bool reholdOverKeptPage() {
+    if (!g_keepSeenMs || (uint32_t)(nowMs() - g_keepSeenMs) > 4000u) return false;
+    return reholdOverRadio(g_keepSeenVc);
 }
 
 void stepAsideForCar(const char* what) {
@@ -1588,6 +1907,7 @@ void serviceHold(bmw::PluginApp* app, const DaemonState& d) {
             s_unfocusedInput = false;
             bool blocked = g_lastGear == kReverseGear || pdcOwnsScreen();
             if (carAsideEnabled() && !warningsOn() && !input && !blocked) {
+                if (reholdOverKeptPage()) return;
                 stepAsideForCar("took the focus");
                 return;
             }
@@ -1665,7 +1985,11 @@ void serviceHold(bmw::PluginApp* app, const DaemonState& d) {
             bool input = s_carLeftInput || inputNow;
             s_carLeft = 0;
             s_carLeftInput = false;
-            if (!input) { stepAsideForCar("left state 13 for its own screen"); return; }
+            if (!input) {
+                if (reholdOverKeptPage()) return;
+                stepAsideForCar("left state 13 for its own screen");
+                return;
+            }
         }
         if (!hideOnHardKey()) {
             // Android Auto keeps the screen: the key already went to the phone, so put iDrive back on state 13 instead of
@@ -1717,9 +2041,12 @@ void beginStop(bool restart) {
         if (restart) { g_lastLaunch = 0; startDaemonOrShow(); }
         return;
     }
-    g_stopPid = (pid_t)d.pid;                            // -1: pid unknown, watch the control port instead
+    g_stopPid = (pid_t)d.pid;                            // -1: UDP quit only, never infer exit from a missing pong
+    g_stoppingDaemon = d.identity;
     g_stopTime = time(NULL);
     g_stopStage = 0;
+    g_stopSawPort = false;
+    g_stopSilentSince = 0;
     g_wantHome = false;
     g_entryStart = false;
     sendToDaemon("quit");
@@ -1835,30 +2162,81 @@ void recoverScreenIfUnclean() {
     unlink(kStateFile);
 }
 
+// The daemon is gone: restore the screen if it could not, then run at most one queued Restart.
+void finishStopAndMaybeRestart() {
+    recoverScreenIfUnclean();                            // SIGKILL stage: the daemon could not clean up
+    if (g_restartAfterStop) {
+        g_restartAfterStop = false;
+        g_lastLaunch = 0;
+        alog("restart: starting nbt-aad again");
+        startDaemonOrShow();
+    }
+}
+
 // Stop / restart progress, called from the status poll (1 s).
 void serviceStop() {
     if (!g_stopPid) return;
-    bool gone = g_stopPid > 0 ? !pidAlive((int)g_stopPid) : !controlPortBusy();
-    if (g_stopPid < 0 && !gone && time(NULL) - g_stopTime >= 3) {
+    if (g_stopPid < 0) {
         DaemonState d = readDaemonState();               // a state file may have appeared: escalate by pid then
-        if (d.pid > 0) g_stopPid = (pid_t)d.pid;
+        if (d.pid > 0) { g_stopPid = (pid_t)d.pid; g_stoppingDaemon = d.identity; }
+    }
+    long waited = (long)(time(NULL) - g_stopTime);
+    if (g_stopPid < 0) {                                 // no verified pid: 'quit' is all we can do
+        // A Restart must not be dropped just because the state file's pid never verified (#401 review F2:
+        // a daemon started from another path/binary, or a replaced state file). Nothing may be signalled without
+        // identity, so exit is proven by the control port instead: every nbt-aad claims UDP 52790 before it can do
+        // anything, and once this stop has seen the port live, a port that is free and silent for two polls is a
+        // real exit, not a lost pong. All checks are non-blocking (socket ops only), so this stays inside the 1 s
+        // status poll on iDrive's shared plugin thread - never a sleep or a wait here (#370).
+        bool portUp = controlPortBound() || controlPortBusy(false);
+        if (portUp) {
+            g_stopSawPort = true;
+            g_stopSilentSince = 0;
+        } else if (g_stopSawPort && waited >= 3) {       // 3 s: the daemon may still be claiming the port
+            if (!g_stopSilentSince) g_stopSilentSince = time(NULL);
+            else if (time(NULL) - g_stopSilentSince >= 2) {   // outlasts controlPortBusy()'s 3 s pong window
+                alog("nbt-aad pid unknown: control port %u free and silent %ld s after 'quit': treating it as exited",
+                     (unsigned)kDaemonCtlPort, waited);
+                g_stopPid = 0;
+                g_stopSawPort = false;
+                g_stopSilentSince = 0;
+                finishStopAndMaybeRestart();
+                return;
+            }
+        }
+        if (waited >= 10) {                              // still bound/answering (or never seen): unconfirmed
+            alog("nbt-aad pid unknown 10 s after 'quit': exit unconfirmed, no signal or restart");
+            g_stopPid = 0;
+            g_restartAfterStop = false;
+        }
+        return;
+    }
+    bool gone = !pidAlive((int)g_stopPid);
+    if (!gone) {
+        DaemonIdentity current;
+        DaemonIdentityResult identity = queryDaemonIdentity((int)g_stopPid, current, &g_stoppingDaemon);
+        if (identity == IDENTITY_OTHER) {
+            alog("stop target pid %d is no longer the verified daemon; no signal or restart", (int)g_stopPid);
+            g_stopPid = 0;
+            g_restartAfterStop = false;
+            return;
+        }
+        if (identity == IDENTITY_UNAVAILABLE) {
+            gone = !pidAlive((int)g_stopPid);             // exit may have happened between kill(0) and procfs reads
+            if (!gone) {
+                if (time(NULL) - g_stopTime >= 12) {
+                    alog("stop target pid %d identity unavailable after 12 s: exit unconfirmed, no signal or restart", (int)g_stopPid);
+                    g_stopPid = 0;
+                    g_restartAfterStop = false;
+                }
+                return;                                // wait for verified exit; never escalate an unavailable identity
+            }
+        }
     }
     if (gone) {
         alog("nbt-aad (pid %d) has exited", (int)g_stopPid);
         g_stopPid = 0;
-        recoverScreenIfUnclean();                        // SIGKILL stage: the daemon could not clean up
-        unlink(kStateFile);
-        if (g_restartAfterStop) {
-            g_restartAfterStop = false;
-            g_lastLaunch = 0;
-            alog("restart: starting nbt-aad again");
-            startDaemonOrShow();
-        }
-        return;
-    }
-    long waited = (long)(time(NULL) - g_stopTime);
-    if (g_stopPid < 0) {                                 // no pid: 'quit' is all we can do
-        if (waited >= 10) { alog("nbt-aad (pid unknown) still running 10 s after 'quit': giving up"); g_stopPid = 0; g_restartAfterStop = false; }
+        finishStopAndMaybeRestart();
         return;
     }
     if (g_stopStage == 0 && waited >= 3) {
@@ -1877,6 +2255,7 @@ void serviceStop() {
         g_restartAfterStop = false;
     }
 }
+
 
 // ---- connecting animation ------------------------------------------------------------------------------------------
 GearRunnable g_spinRunnable;
@@ -1960,13 +2339,13 @@ void writeClusterChoice(const char* value) {
 int clusterChoice() {
     char v[24];
     if (!nbt::flagText(kClusterFlag, v, sizeof(v))) return -1;
-    for (int i = 0; i < 4; ++i) if (!strcmp(v, kClusterValues[i])) return i;
+    for (int i = 0; i < kClusterCount; ++i) if (!strcmp(v, kClusterValues[i])) return i;
     return -1;
 }
 
 void showClusterType(bmw::PluginApp* app) {
     const int sel = clusterChoice();
-    for (int i = 0; i < 4; ++i) app->updateModel(kClusterModels[i], i == sel);
+    for (int i = 0; i < kClusterCount; ++i) app->updateModel(kClusterModels[i], i == sel);
     alog("settings: HUD profile %s", sel < 0 ? "(unset: NBT_CLUSTER or j29)" : kClusterValues[sel]);
 }
 
@@ -1980,6 +2359,7 @@ bool onCluster6wa(void*, const bmw::Parcel&) { return onClusterPick(1); }
 bool onCluster6wb(void*, const bmw::Parcel&) { return onClusterPick(2); }
 const int kF15Choice = 3;
 bool onCluster6waF15(void*, const bmw::Parcel&) { return onClusterPick(kF15Choice); }
+bool onCluster6waF30(void*, const bmw::Parcel&) { return onClusterPick(4); }
 bool onClusterFocus(void*, const bmw::Parcel& p) {
     bool focused = false;
     p.readBool(focused);
@@ -2379,6 +2759,203 @@ void servicePfOps(bmw::PluginApp* app) {
     }
 }
 
+// ---- "Restart iDrive" row (raAction 490) ---------------------------------------------------------------------------
+// Reboots the head unit through its own OnOff manager: `OnOffDSICommander ecureset` asks
+// PowerStateController.DSYSReset for an ECUReset, which the OnOff component turns into its planned shutdown
+// (persistency flush, ordered stop of HMI/media/nav/connectivity, audio mute) before its V850 resets the unit.
+// Only this head unit is reset (docs/idrive-reboot.md has the strings and the alternatives).
+//
+// Two presses, kConfirmWindowS apart at most (nbt::idrivereboot, host-tested). Then: 'quit' to nbt-aad (the
+// Force Stop path, so its settings files are closed), wait until it is gone, sync(), and spawn the tool with a
+// clean environment (the HMI's LD_PRELOAD breaks non-graphics tools, as it does for pf_aa). The plugin is the
+// right place for it: the daemon has to be gone before the reset, and the row, the confirmation state and the
+// gear all live here. The tool only has to deliver one DSI request, so HmiMain3D going down a moment later is
+// harmless.
+const char* const kIrebootTools[2] = { "/opt/car/bin/OnOffDSICommander", "/opt/core/bin/OnOffDSICommander" };
+const char* const kIrebootOut = "/dev/shmem/nbt-aad-reboot.log";
+void bootGuardReset(const char* why);   // defined below with the guard (an intentional reboot resets it)
+long      g_irebootArmedAt = 0;        // wall clock of the first press (0 = not armed)
+pid_t     g_irebootPid = 0;            // the OnOffDSICommander we started
+int       g_irebootStage = 0;          // 0 idle, 2 tool running, 3 tool finished with an error
+bool      g_irebootWanted = false;     // confirmed: run it as soon as nbt-aad is gone
+uint32_t  g_irebootDoneMs = 0;         // when the row goes back to its label after a failure
+
+void irebootRowText(unsigned text, bool busy) {
+    if (!g_runApp) return;
+    bmw::TextID t(text);
+    g_runApp->updateModel(kIrebootRowModel, t);
+    bmw::Parcel p(busy);
+    g_runApp->setProperty(kIrebootButton, kPropWaiting, p);
+}
+
+// SwdlMaster/SwdlSlave running = a software update owns the unit. An ECU reset in the middle of it aborts the
+// update; the OnOff plan is not meant to run in KISU/SWDL mode. /proc/<pid>/exefile is what the daemon uses too
+// (src/mmr_launch.cpp); a unit without procfs finds nothing and the gear guard alone applies (logged).
+bool updateRunning() {
+    DIR* d = opendir("/proc");
+    if (!d) { alog("reboot iDrive: /proc not readable: update check skipped"); return false; }
+    bool found = false;
+    struct dirent* de;
+    while (!found && (de = readdir(d)) != NULL) {
+        char* end = NULL;
+        long pid = strtol(de->d_name, &end, 10);
+        if (pid <= 0 || !end || *end) continue;
+        char p[48];
+        snprintf(p, sizeof(p), "/proc/%ld/exefile", pid);
+        FILE* f = fopen(p, "r");
+        if (!f) continue;
+        char exe[200] = "";
+        if (fgets(exe, sizeof(exe), f)) {
+            if (strstr(exe, "SwdlMaster") || strstr(exe, "SwdlSlave")) found = true;
+        }
+        fclose(f);
+    }
+    closedir(d);
+    return found;
+}
+
+void irebootSpawnTool() {
+    const char* tool = NULL;
+    for (int i = 0; i < 2 && !tool; ++i)
+        if (access(kIrebootTools[i], X_OK) == 0) tool = kIrebootTools[i];
+    if (!tool) {
+        alog("reboot iDrive: no OnOffDSICommander in /opt/car/bin or /opt/core/bin: not restarting");
+        g_irebootWanted = false;
+        g_irebootStage = 3;
+        g_irebootDoneMs = nowMs() + 10000;
+        irebootRowText(kTxtPfFailed, false);
+        return;
+    }
+    sync();                                       // our settings and logs are on the medium before the unit goes
+    bootGuardReset("restart iDrive");             // an intentional reboot is not a bootloop; same as menu Start
+    char* argv[3];
+    argv[0] = const_cast<char*>(tool);
+    argv[1] = const_cast<char*>("ecureset");
+    argv[2] = NULL;
+    static char envPath[] = "PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/sys/bin:/opt/car/bin:/opt/core/bin";
+    static char envLibs[] = "LD_LIBRARY_PATH=/opt/car/lib:/opt/core/lib:/opt/sys/lib:/opt/os/lib:/boot/lib:/lib:/usr/lib";
+    char* envp[96];
+    int ne = 0;
+    envp[ne++] = envPath;
+    envp[ne++] = envLibs;
+    for (char** e = environ; e && *e && ne < 94; ++e) {
+        if (!strncmp(*e, "LD_PRELOAD=", 11) || !strncmp(*e, "PATH=", 5) || !strncmp(*e, "LD_LIBRARY_PATH=", 16)) continue;
+        envp[ne++] = *e;
+    }
+    envp[ne] = NULL;
+    int in = open("/dev/null", O_RDONLY);
+    int out = open(kIrebootOut, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    pid_t pid = -1;
+    if (in >= 0 && out >= 0) {
+        posix_spawn_file_actions_t fa;
+        posix_spawn_file_actions_init(&fa);
+        posix_spawn_file_actions_adddup2(&fa, in, 0);
+        posix_spawn_file_actions_adddup2(&fa, out, 1);
+        posix_spawn_file_actions_adddup2(&fa, out, 2);
+        if (posix_spawn(&pid, tool, &fa, NULL, argv, envp) != 0) pid = -1;
+        posix_spawn_file_actions_destroy(&fa);
+    }
+    int err = errno;
+    if (in >= 0) close(in);
+    if (out >= 0) close(out);
+    if (pid <= 0) {
+        alog("reboot iDrive: cannot start %s ecureset (errno %d)", tool, err);
+        g_irebootWanted = false;
+        g_irebootStage = 3;
+        g_irebootDoneMs = nowMs() + 10000;
+        irebootRowText(kTxtPfFailed, false);
+        return;
+    }
+    g_irebootPid = pid;
+    g_irebootStage = 2;
+    alog("reboot iDrive: %s ecureset started (pid %d); nbt-aad stopped first, filesystems synced", tool, (int)pid);
+}
+
+// Status poll: the confirmation window, the step after nbt-aad is gone, and the tool's failure path.
+void serviceIreboot() {
+    const uint32_t now = nowMs();
+    if (g_irebootArmedAt && !g_irebootWanted && g_irebootStage == 0
+        && (long)time(NULL) - g_irebootArmedAt > nbt::idrivereboot::kConfirmWindowS) {
+        g_irebootArmedAt = 0;
+        alog("reboot iDrive: confirmation window expired; the row is back to its label");
+        irebootRowText(54, false);
+    }
+    if (g_irebootWanted && g_irebootStage == 0 && g_stopPid == 0)
+        irebootSpawnTool();
+    if (g_irebootStage == 2 && g_irebootPid > 0 && !pidAlive((int)g_irebootPid)) {
+        // The unit is going down on success, so this is usually reached only on a failure (no DSI connection,
+        // tool refused). Its output is the only place that says why.
+        g_irebootStage = 3;
+        g_irebootDoneMs = now + 10000;
+        alog("reboot iDrive: OnOffDSICommander exited without resetting the unit; its output:");
+        FILE* f = fopen(kIrebootOut, "r");
+        char line[200];
+        int n = 0;
+        while (f && fgets(line, sizeof(line), f) && n < 40) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (line[0]) { alog("OnOffDSICommander: %s", line); ++n; }
+        }
+        if (f) fclose(f);
+        g_irebootPid = 0;
+        g_irebootWanted = false;
+        irebootRowText(kTxtPfFailed, false);
+        return;
+    }
+    if (g_irebootStage == 3 && g_irebootDoneMs && (int32_t)(now - g_irebootDoneMs) >= 0) {
+        g_irebootStage = 0;
+        g_irebootDoneMs = 0;
+        irebootRowText(54, false);
+    }
+}
+
+bool onIrebootRow(void*, const bmw::Parcel&) {
+    alog("menu: Restart iDrive (raAction %u)", kActIreboot);
+    if (g_irebootWanted || g_irebootStage != 0) {
+        alog("reboot iDrive: ignored, a restart is already in progress");
+        return true;
+    }
+    nbt::idrivereboot::Press p;
+    p.armed = g_irebootArmedAt != 0;
+    p.armedAtS = g_irebootArmedAt;
+    p.nowS = (long)time(NULL);
+    p.gear = g_lastGear;
+    p.updateActive = updateRunning();
+    p.busy = g_stopPid != 0;
+    switch (nbt::idrivereboot::decide(p)) {
+    case nbt::idrivereboot::kRefuseBusy:
+        alog("reboot iDrive: refused, a stop/restart is already running");
+        break;
+    case nbt::idrivereboot::kRefuseUpdate:
+        alog("reboot iDrive: refused, a software update is running (SwdlMaster): finish or abort it first");
+        irebootRowText(kTxtPfFailed, false);
+        g_irebootDoneMs = nowMs() + 10000;
+        g_irebootStage = 3;
+        break;
+    case nbt::idrivereboot::kRefuseMoving:
+        g_irebootArmedAt = 0;
+        irebootRowText(kTxtPfFailed, false);
+        g_irebootDoneMs = nowMs() + 10000;
+        g_irebootStage = 3;
+        alog("reboot iDrive: refused, the car is moving (gear %d): stop and select P or N", g_lastGear);
+        break;
+    case nbt::idrivereboot::kArm:
+        g_irebootArmedAt = p.nowS > 0 ? p.nowS : 1;
+        irebootRowText(55, false);
+        alog("reboot iDrive: armed (gear %d); press again within %ld s to restart the head unit",
+             g_lastGear, nbt::idrivereboot::kConfirmWindowS);
+        break;
+    case nbt::idrivereboot::kExecute:
+        g_irebootArmedAt = 0;
+        g_irebootWanted = true;
+        irebootRowText(56, true);
+        alog("reboot iDrive: confirmed (gear %d, no update running): stopping nbt-aad, then OnOffDSICommander ecureset",
+             g_lastGear);
+        beginStop(false);                          // the Force Stop path: 'quit', then SIGTERM/SIGKILL if it hangs
+        break;
+    }
+    return true;
+}
+
 bool onLciMediaToggle(void* /*app*/, const bmw::Parcel& /*args*/) {
     if (pluginNativeAudioActive()) {   // the row is hidden then; nothing a press could change
         alog("settings: \"Native Functionality Media Controls Restore\" press ignored (native audio: always on)");
@@ -2529,10 +3106,57 @@ bool serviceAutostartHandoff(bmw::PluginApp* app, const DaemonState& d, bool con
     return false;
 }
 
-// ---- Version page + "Show directions at any distance" (rhmiapp-55-navset) -------------------------------------
-bool g_anyDistShown = false;
-bool anyDistOn() { return nbt::flagSet(kAnyDistFlag); }
-void showAnyDist(bmw::PluginApp* app) { app->updateModel(kAnyDistModel, anyDistOn()); g_anyDistShown = true; }
+// ---- Version page, Cluster map profile and Show directions pages ------------------------------------------------
+bool g_navApproachShown = false;
+bool g_kombiVideoShown = false;
+void showKombiVideo(bmw::PluginApp* app) {
+#ifdef NBT_CLUSTER_VIDEO
+    const aa_cluster::MapProfile selected = aa_cluster::map_setting();
+    app->updateModel(1500, selected == aa_cluster::MapOff);
+    app->updateModel(1501, selected == aa_cluster::MapAutomatic);
+    app->updateModel(1502, selected == aa_cluster::MapJ29);
+    app->updateModel(1503, selected == aa_cluster::MapG30);
+    app->updateModel(1523, selected == aa_cluster::MapSixwbNbt);
+    app->updateModel(1519, selected == aa_cluster::MapSixwb);
+    app->updateModel(1515, selected == aa_cluster::MapRollsHud);
+#else
+    bmw::Parcel hidden(false);
+    app->setProperty(kKombiVideoRow, 3, hidden);
+#endif
+    g_kombiVideoShown = true;
+}
+
+template<aa_cluster::MapProfile choice>
+bool onMapProfilePick(void*, const bmw::Parcel&) {
+#ifdef NBT_CLUSTER_VIDEO
+    if (!aa_cluster::setting_write(choice))
+        alog("menu: could not save cluster map profile");
+    if (g_app) showKombiVideo(g_app);
+#endif
+    return true;
+}
+
+bool onMapProfileFocus(void*, const bmw::Parcel& p) {
+    bool focused = false;
+    p.readBool(focused);
+    if (focused && g_app) showKombiVideo(g_app);
+    return true;
+}
+// The Show directions choice as an index into kNavApproachValues: the page's word, else the older checkbox's flag
+// as "At any distance", else idrive (nbt-aad's default). nbt-aad.env is not looked at: it wins in nbt-aad, as it
+// does over every row on these pages.
+int navApproachChoice() {
+    char v[16];
+    const bool fileSet = nbt::flagText(nbt::kNavApproachFileName, v, sizeof(v));
+    const char* w = nbt::navApproachMenuChoice(NULL, NULL, fileSet ? v : NULL, nbt::flagSet(kAnyDistFlag));
+    for (int i = 0; w && i < kNavApproachCount; ++i) if (!strcmp(w, kNavApproachValues[i])) return i;
+    return 0;
+}
+void showNavApproach(bmw::PluginApp* app) {
+    const int sel = navApproachChoice();
+    for (int i = 0; i < kNavApproachCount; ++i) app->updateModel(kNavApproachModels[i], i == sel);
+    g_navApproachShown = true;
+}
 bool g_noLogShown = false;
 bool noLogOn() { return nbt::flagSet(kNoLogFlag) || loggingOff(); }
 void showNoLog(bmw::PluginApp* app) { app->updateModel(kNoLogModel, noLogOn()); g_noLogShown = true; }
@@ -2567,6 +3191,59 @@ bool onKombiMediaToggle(void* /*app*/, const bmw::Parcel& /*args*/) {
     toggleFlagFile(kKombiMediaFlag,
                    "Song title in gauge cluster (NBT_KOMBI_MEDIA in nbt-aad.env wins; nbt-aad reads it every second)");
     if (g_runApp) showKombiMedia(g_runApp);
+    return true;
+}
+bool g_kombiClockShown = false;
+bool kombiClockOn() { return nbt::flagSet(kKombiClockFlag); }
+void showKombiClock(bmw::PluginApp* app) {
+    app->updateModel(kKombiClockModel, kombiClockOn());
+    g_kombiClockShown = true;
+}
+bool onKombiClockToggle(void* /*app*/, const bmw::Parcel& /*args*/) {
+    toggleFlagFile(kKombiClockFlag,
+                   "Day and time in gauge cluster when no song plays (NBT_KOMBI_CLOCK in nbt-aad.env wins; nbt-aad "
+                   "reads it every second)");
+    if (g_runApp) showKombiClock(g_runApp);
+    return true;
+}
+bool g_kombiCardShown = false;
+void showKombiCard(bmw::PluginApp* app) {
+    app->updateModel(kKombiCardModel, nbt::flagSet(kKombiCardFlag));
+    g_kombiCardShown = true;
+}
+bool onKombiCardToggle(void* /*app*/, const bmw::Parcel& /*args*/) {
+    toggleFlagFile(kKombiCardFlag, "Media card instead of map while no route is up (NBT_KOMBI_CARD in nbt-aad.env wins; "
+                                   "nbt-aad reads it every second)");
+    if (g_runApp) showKombiCard(g_runApp);
+    return true;
+}
+void showCardStyle(bmw::PluginApp* app) {
+    const bool square = nbt::flagSet(kKombiCardSquareFlag);
+    app->updateModel(1551, !square);
+    app->updateModel(1552, square);
+}
+template<bool square>
+bool onCardStylePick(void*, const bmw::Parcel&) {
+    if (square != nbt::flagSet(kKombiCardSquareFlag)) toggleFlagFile(kKombiCardSquareFlag, "Media card style: square art");
+    alog("media card style: %s", square ? "square art" : "minimal");
+    if (g_app) showCardStyle(g_app);
+    return true;
+}
+bool onCardStyleFocus(void*, const bmw::Parcel& p) {
+    bool focused = false;
+    p.readBool(focused);
+    if (focused && g_app) showCardStyle(g_app);
+    return true;
+}
+// The Cluster panel page: its boxes re-read their flag files whenever it is entered.
+bool onClusterPanelFocus(void*, const bmw::Parcel& p) {
+    bool focused = false;
+    p.readBool(focused);
+    if (focused && g_app) {
+        showKombiMedia(g_app);
+        showKombiClock(g_app);
+        showKombiCard(g_app);
+    }
     return true;
 }
 
@@ -2608,10 +3285,44 @@ bool onBrowserEntToggle(void* /*app*/, const bmw::Parcel& /*args*/) {
     return true;
 }
 
-bool onAnyDistToggle(void* /*app*/, const bmw::Parcel& /*args*/) {
-    toggleFlagFile(kAnyDistFlag,
-                   "Show directions at any distance (NBT_KOMBI_NAV_APPROACH/_MI in nbt-aad.env win)");
-    if (g_runApp) showAnyDist(g_runApp);
+// The radio tile reads its flag once, when nbt-aad starts; leaving Settings restarts it (kSettingsFlags).
+bool g_radioTileShown = false;
+bool radioTileOn() { return nbt::flagSet(kRadioTileFlag); }
+void showRadioTile(bmw::PluginApp* app) {
+    app->updateModel(kRadioTileModel, radioTileOn());
+    g_radioTileShown = true;
+}
+bool onRadioTileToggle(void* /*app*/, const bmw::Parcel& /*args*/) {
+    toggleFlagFile(kRadioTileFlag, "Show iDrive radio in Android Auto (DAB and FM in the media tile, channel 18; read by "
+                                   "nbt-aad at start; NBT_RADIO_TILE in nbt-aad.env wins either way)");
+    if (g_runApp) showRadioTile(g_runApp);
+    return true;
+}
+
+template <int Which>
+bool onNavApproachPick(void*, const bmw::Parcel&) {
+    const nbt::FilePath file = nbt::dataFile(nbt::kNavApproachFileName);
+    nbt::makeDataDir();
+    FILE* f = fopen(file.c_str(), "w");
+    if (!f) {
+        alog("show directions: cannot write %s (errno %d)", file.c_str(), errno);
+    } else {
+        fprintf(f, "%s\n", kNavApproachValues[Which]);
+        fclose(f);
+        alog("show directions: %s (NBT_KOMBI_NAV_APPROACH/_MI in nbt-aad.env win)", kNavApproachValues[Which]);
+        // The page's word wins over the older checkbox's flag anyway; removing it keeps one place that says off.
+        // Only once the word is saved, so a failed write does not lose an "At any distance" that was ticked.
+        const nbt::FilePath anyDist = nbt::dataFile(kAnyDistFlag);
+        if (fileExists(anyDist.c_str()) && unlink(anyDist.c_str()) != 0)
+            alog("show directions: cannot remove %s (errno %d)", anyDist.c_str(), errno);
+    }
+    if (g_app) showNavApproach(g_app);      // the tick must move on the press, not on re-entry
+    return true;
+}
+bool onNavApproachFocus(void*, const bmw::Parcel& p) {
+    bool focused = false;
+    p.readBool(focused);
+    if (focused && g_app) showNavApproach(g_app);
     return true;
 }
 
@@ -2680,11 +3391,15 @@ void statusRun(void* /*self*/) {
 }
 
 void statusRunBody(bmw::PluginApp* app) {
-    if (!g_anyDistShown) showAnyDist(app);
+    if (!g_navApproachShown) showNavApproach(app);
+    if (!g_kombiVideoShown) showKombiVideo(app);
     if (!g_kombiMediaShown) showKombiMedia(app);
+    if (!g_kombiClockShown) showKombiClock(app);
+    if (!g_kombiCardShown) { showKombiCard(app); showCardStyle(app); }
     if (!g_gestureMuteShown) showGestureMute(app);
     if (!g_navPromptOwnShown) showNavPromptOwn(app);
     if (!g_browserEntShown) showBrowserEnt(app);
+    if (!g_radioTileShown) showRadioTile(app);
     if (!g_noLogShown) showNoLog(app);
     if (!g_autostartShown) showAutostart(app);
     if (!g_usbLogShown) showUsbLog(app);
@@ -2701,6 +3416,7 @@ void statusRunBody(bmw::PluginApp* app) {
     if (!g_speechBtShown) showSpeechBt(app);
     if (!g_hudCyrillicShown) showHudCyrillic(app);
     servicePfOps(app);
+    serviceIreboot();
     if (!g_stopPid) recoverScreenIfUnclean();            // killed / crashed outside Force Stop
     serviceStop();
     serviceAutostart();
@@ -2871,18 +3587,22 @@ bool onRestartRow(void*, const bmw::Parcel&) {
 }
 
 // ---- restart after a Settings change (rhmiapp-68, settings_watch.hpp) ----------------------------------------------
-// Snapshot of every checkbox when the Settings page is entered; compared when iDrive comes back to the Android Auto
+// Snapshot of every checkbox when the Settings hub is entered; compared when iDrive comes back to the Android Auto
 // main page. Anything different and nbt-aad running = Restart (the same path as the Restart row), so a change applies
 // at once instead of "at the next Start / Restart". The snapshot stays pending if Settings is left another way (a hard
 // key), and is compared the next time the main page shows. NBT_SETTINGS_RESTART=0 in nbt-aad.env turns it off.
+// The five submenus (rhmiapp-107) belong to the same visit: opening one does not re-snapshot (settingsPageEntered()
+// keeps the pending snapshot) and closing one does not compare, so a change made on any page under Settings still
+// restarts nbt-aad exactly once, on the way out to the menu.
 const char* const kSettingsFlags[] = {
-    kAutostartFlag, nbt::usblog::kFlagName, kMenuIdriveFlag, kDriveModeFlag, kKombiNavFlag, kAnyDistFlag, kNoLogFlag,
+    kAutostartFlag, nbt::usblog::kFlagName, kMenuIdriveFlag, kDriveModeFlag, kKombiNavFlag, kNoLogFlag,
     kSpeechBtFlag, kWarnFlag, kUsbAaFlag, kPhoneGpsFlag, kWfdOnlyFlag, kNativeAudioFlag, kLciMediaFlag, kCpCompatFlag,
     nbt::kHudAsciiFlagName,   // the 6WA HUD reads it at start: leaving Settings restarts nbt-aad so the change applies
-    kKombiMediaFlag, kGestureMuteFlag, kNavPromptMixFlag, kBrowserEntFlag,
+    kKombiMediaFlag, kGestureMuteFlag, kNavPromptMixFlag, kBrowserEntFlag, kRadioTileFlag,
 };
-// Every Settings control restarts nbt-aad on the way out when it changed: the flag files above, plus three choices
-// that are not plain flags (compared in settingsBackOnMainPage): car manufacturer, HUD profile, favourites bar.
+// Every Settings control restarts nbt-aad on the way out when it changed: the flag files above, plus four choices
+// that are not plain flags (compared in settingsBackOnMainPage): car manufacturer, HUD profile, favourites bar,
+// Show directions.
 const size_t kSettingsFlagCount = sizeof(kSettingsFlags) / sizeof(kSettingsFlags[0]);
 bool settingFlagSet(const char* name) { return nbt::flagSet(name); }
 std::string g_setSnap;
@@ -2891,6 +3611,7 @@ time_t g_setSnapTime = 0;
 
 int g_clusterAtEntry = -1;
 bool g_favOffAtEntry = false;
+int g_navApproachAtEntry = 0;
 
 void settingsPageEntered() {
     if (g_setSnapPending) return;                        // keep the snapshot of the first visit since the last check
@@ -2898,6 +3619,7 @@ void settingsPageEntered() {
     g_vehicleAtEntry = readVehicleChoice();
     g_clusterAtEntry = clusterChoice();
     g_favOffAtEntry = fileExists(nbt::favouriteDisabledPath().c_str());
+    g_navApproachAtEntry = navApproachChoice();
     g_setSnapPending = true;
     g_setSnapTime = time(NULL);
 }
@@ -2922,6 +3644,12 @@ void settingsBackOnMainPage() {
     if (favOffNow != g_favOffAtEntry) {
         if (!diff.empty()) diff += ", ";
         diff += favOffNow ? "favourites bar off" : "favourites bar on";
+    }
+    const int navApproachNow = navApproachChoice();
+    if (navApproachNow != g_navApproachAtEntry) {
+        if (!diff.empty()) diff += ", ";
+        diff += std::string("show directions ") + kNavApproachValues[g_navApproachAtEntry] + " -> " +
+                kNavApproachValues[navApproachNow];
     }
     DaemonState d = readDaemonState();
     nbt::SettingsRestart r = nbt::settingsRestartDecide(
@@ -2976,10 +3704,11 @@ bool onMenuFocus(void*, const bmw::Parcel& p) {
     return true;
 }
 
-// Settings page (hmiState 14, rhmiapp-39): pure XML navigation (hmiAction 80 -> state 14), like the About page. The
-// Settings controls are initialized by the status poll and updated when toggled. The focus callback only handles
-// screen ownership and takes the settings snapshot for the restart decision.
-// Favourites bar switch (rhmiapp-98): one checkbox on the Settings page, no submenu. It reads
+// Settings hub (hmiState 14, rhmiapp-39, submenus rhmiapp-107): pure XML navigation (hmiAction 80 -> state 14), like the
+// About page; its five rows are hmiActions 1555-1559. The hub itself holds no control, so this callback handles screen
+// ownership and takes the settings snapshot for the restart decision, and still refreshes every model once (cheap, and
+// it keeps the models right before the first submenu opens). Each submenu refreshes its own rows on its own focus.
+// Favourites bar switch (rhmiapp-98): one checkbox on Settings > Screen & controls. It reads
 // "Disable Favorites Bar" and is ticked exactly when the disabled marker exists - the file is the state, the tick
 // only reflects it, the same rule every other row on this page follows.
 void showFavouriteBar(bmw::PluginApp* app) {
@@ -3016,6 +3745,67 @@ bool onHudCyrillicToggle(void*,const bmw::Parcel&) {
     if(g_app)showHudCyrillic(g_app);
     return true;
 }
+// ---- Settings submenus (rhmiapp-107) -------------------------------------------------------------------------------
+// Settings (state 14) is a hub of five rows; each row opens a child page of 14. The controls keep the ids, models and
+// actions they had on the flat page, so the saved flags, the handlers and the restart-on-exit snapshot (kSettingsFlags,
+// settingsBackOnMainPage) are unchanged: the snapshot is taken when the hub is entered and compared when iDrive is back
+// on the menu, not when a submenu is opened, so a change made anywhere under Settings still restarts nbt-aad once.
+// A page refreshes its own rows from their flag files when it takes the focus, the way the hub used to refresh all of
+// them, so a box shows the saved value the moment iDrive opens its page.
+void refreshSettingsPage(unsigned state, bmw::PluginApp* app) {
+    if (!app) return;
+    switch (state) {
+    case kSettingsConnState:      // Connection
+        showAutostart(app);
+        showUsbAa(app);
+        showWfdOnly(app);
+        showPhoneGps(app);
+        showCpCompat(app);
+        break;
+    case kSettingsAudioState:     // Audio
+        showNativeAudio(app);
+        showLciMedia(app);
+        showNavPromptOwn(app);
+        showSpeechBt(app);
+        showBrowserEnt(app);
+        showRadioTile(app);
+        break;
+    case kSettingsScreenState:    // Screen & controls
+        showMenuIdrive(app);
+        showGestureMute(app);
+        showFavouriteBar(app);
+        showDriveMode(app);
+        showWarnings(app);
+        break;
+    case kSettingsClusterState:   // Cluster & HUD
+        showKombiNav(app);
+        showNavApproach(app);
+        showHudCyrillic(app);
+        break;
+    case kSettingsDiagState:      // Diagnostics
+        showUsbLog(app);
+        showNoLog(app);
+        break;
+    default:
+        break;
+    }
+}
+
+// Focus notification of one Settings submenu (addFocusHandler(state, &onSettingsSubFocus<kXxxState>)). The Parcel only
+// says gained / lost, the page itself is in the template argument.
+template <unsigned State>
+bool onSettingsSubFocus(void*, const bmw::Parcel& p) {
+    bool f = false;
+    p.readBool(f);
+    // iDrive is in our menu here: inOurMenu() must keep holding (rhmiapp-32/37). The overlay watch is not told, as on
+    // the deeper Settings pages (19/20/21/54): opening a page is driver input, so its context is not a car overlay.
+    g_settingsFocused = f;
+    if (!f) return true;
+    g_colourFocused = false;
+    refreshSettingsPage(State, g_app);
+    return true;
+}
+
 bool onSettingsFocus(void*, const bmw::Parcel& p) {
     bool f = false;
     p.readBool(f);
@@ -3040,6 +3830,9 @@ bool onSettingsFocus(void*, const bmw::Parcel& p) {
         showMenuIdrive(g_app);
         showDriveMode(g_app);
         showKombiNav(g_app);
+        showKombiVideo(g_app);
+        showNavApproach(g_app);
+        showNoLog(g_app);
         showHudCyrillic(g_app);
         showClusterType(g_app);
         showWarnings(g_app);
@@ -3050,7 +3843,7 @@ bool onSettingsFocus(void*, const bmw::Parcel& p) {
         showLciMedia(g_app);
         showCpCompat(g_app);
         showSpeechBt(g_app);
-        alog("settings: thirteen checkbox models refreshed");
+        alog("settings: all checkbox models refreshed (hub)");
     }
     if (g_app) showFavouriteBar(g_app);  // Refresh the externally editable Favorites marker on re-entry.
     return true;
@@ -3077,6 +3870,14 @@ void addAction(bmw::PluginApp* self, unsigned id, bool (*stub)(void*, const bmw:
 
 void homeShortcutLog(const char* message) { alog("%s", message); }
 
+// Focus handler of one hmiState (same shape as the blocks in appOnInit, for the pages that need nothing else).
+void addFocusHandler(bmw::PluginApp* self, unsigned state, bool (*stub)(void*, const bmw::Parcel&)) {
+    bmw::ActionDelegate d;
+    d.object = self;
+    d.stub = stub;
+    self->addHandler(state, kHandlerFocus, d);
+}
+
 bool appOnInit(bmw::PluginApp* self) {
     nbt::home::start(&homeShortcutLog);
     addAction(self, kEntryAction, &onEntryAction);
@@ -3092,6 +3893,7 @@ bool appOnInit(bmw::PluginApp* self) {
     addAction(self, 412, &onCluster6wa);
     addAction(self, 413, &onCluster6wb);
     addAction(self, 415, &onCluster6waF15);
+    addAction(self, 482, &onCluster6waF30);
     addAction(self, 421, &onVehiclePick<0>); addAction(self, 422, &onVehiclePick<1>);
     addAction(self, 423, &onVehiclePick<2>); addAction(self, 424, &onVehiclePick<3>);
     addAction(self, 425, &onVehiclePick<4>);
@@ -3106,15 +3908,32 @@ bool appOnInit(bmw::PluginApp* self) {
     addAction(self, kActNativeAudio, &onNativeAudioToggle);
     addAction(self, kActLciMedia, &onLciMediaToggle);
     addAction(self, kActCpCompat, &onCpCompatToggle);
-    addAction(self, kActAnyDist, &onAnyDistToggle);
+    addAction(self, 1614, &onNavApproachPick<0>);
+    addAction(self, 1615, &onNavApproachPick<1>);
+    addAction(self, 1616, &onNavApproachPick<2>);
+    addAction(self, 1617, &onNavApproachPick<3>);
     addAction(self, kActKombiMedia, &onKombiMediaToggle);
+    addAction(self, kActKombiClock, &onKombiClockToggle);
+    addAction(self, kActKombiCard, &onKombiCardToggle);
+    addAction(self, 1547, &onCardStylePick<false>);
+    addAction(self, 1548, &onCardStylePick<true>);
     addAction(self, kActGestureMute, &onGestureMuteToggle);
     addAction(self, kActNavPromptOwn, &onNavPromptOwnToggle);
     addAction(self, kActBrowserEnt, &onBrowserEntToggle);
+    addAction(self, kActRadioTile, &onRadioTileToggle);
     addAction(self, kActNoLog, &onNoLogToggle);
+    using namespace aa_cluster;
+    addAction(self, 1494, &onMapProfilePick<MapOff>);
+    addAction(self, 1495, &onMapProfilePick<MapAutomatic>);
+    addAction(self, 1496, &onMapProfilePick<MapJ29>);
+    addAction(self, 1497, &onMapProfilePick<MapG30>);
+    addAction(self, 1522, &onMapProfilePick<MapSixwbNbt>);
+    addAction(self, 1518, &onMapProfilePick<MapSixwb>);
+    addAction(self, 1514, &onMapProfilePick<MapRollsHud>);
     addAction(self, kActSpeechBt, &onSpeechBtToggle);
     addAction(self, kActPfInstall, &onPfInstallRow);
     addAction(self, kActPfCheck, &onPfCheckRow);
+    addAction(self, kActIreboot, &onIrebootRow);
     addAction(self, kActPfUninstall, &onPfUninstallRow);
     addAction(self,248,&onFavouriteBarToggle);
     addAction(self,426,&onHudCyrillicToggle);
@@ -3124,14 +3943,36 @@ bool appOnInit(bmw::PluginApp* self) {
         d.object = self;
         d.stub = &onMenuFocus;
         self->addHandler(kMenuState, 1, d);
-        bmw::ActionDelegate s;                           // Settings page: refresh the checkbox models, hold accounting
+        bmw::ActionDelegate s;                           // Settings hub: snapshot for the restart, hold accounting
         s.object = self;
         s.stub = &onSettingsFocus;
         self->addHandler(kSettingsState, kHandlerFocus, s);
+        // Settings submenus (rhmiapp-107): each page refreshes its own rows when iDrive shows it.
+        addFocusHandler(self, kSettingsConnState, &onSettingsSubFocus<kSettingsConnState>);
+        addFocusHandler(self, kSettingsAudioState, &onSettingsSubFocus<kSettingsAudioState>);
+        addFocusHandler(self, kSettingsScreenState, &onSettingsSubFocus<kSettingsScreenState>);
+        addFocusHandler(self, kSettingsClusterState, &onSettingsSubFocus<kSettingsClusterState>);
+        addFocusHandler(self, kSettingsDiagState, &onSettingsSubFocus<kSettingsDiagState>);
         bmw::ActionDelegate cluster;
         cluster.object = self;
         cluster.stub = &onClusterFocus;
         self->addHandler(kClusterState, kHandlerFocus, cluster);
+        bmw::ActionDelegate map;
+        map.object = self;
+        map.stub = &onMapProfileFocus;
+        self->addHandler(kMapProfileState, kHandlerFocus, map);
+        bmw::ActionDelegate panel;
+        panel.object = self;
+        panel.stub = &onClusterPanelFocus;
+        self->addHandler(kClusterPanelState, kHandlerFocus, panel);
+        bmw::ActionDelegate cardStyle;
+        cardStyle.object = self;
+        cardStyle.stub = &onCardStyleFocus;
+        self->addHandler(kMediaCardStyleState, kHandlerFocus, cardStyle);
+        bmw::ActionDelegate navApproach;
+        navApproach.object = self;
+        navApproach.stub = &onNavApproachFocus;
+        self->addHandler(kNavApproachState, kHandlerFocus, navApproach);
         bmw::ActionDelegate vp;                          // Version page: fill the two labels when shown
         vp.object = self;
         vp.stub = &onVersionFocus;

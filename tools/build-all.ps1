@@ -62,6 +62,7 @@ $startedAt = [DateTime]::UtcNow
 # Paths relative to milestone-7, paired with paths relative to build.
 $binaries = @(
     @('nbt-aad', 'nbt-aad'),
+    @('build/cluster/unified/kombi-player', 'kombi-player'),
     @('rhmiapp/libNbtAad.so', 'libNbtAad.so'),
     @('test_display', 'tools/test_display'),
     @('test_controls', 'tools/test_controls'),
@@ -176,7 +177,7 @@ try {
     Remove-Item -LiteralPath (Join-Path $staging 'legacy') -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $staging
     Write-Host "BUILD ALL OK: $OutputDirectory"
-    Write-Host 'Install the six main application files from the output root. tools/ and legacy/ are separate artifacts.'
+Write-Host 'Install the main application files from the output root. tools/ and legacy/ are separate artifacts.'
     Write-Host 'Host regression tests have not been executed by this build.'
 } finally {
     foreach ($name in $containers) {

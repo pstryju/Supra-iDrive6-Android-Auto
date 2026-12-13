@@ -11,9 +11,9 @@ all-local: test_lm_layer
 test_lm_layer: tests/test_lm_layer.cpp src/lm_layer.hpp src/lm_geometry.hpp
 	$(CXX) $(CXXFLAGS) -o $@ tests/test_lm_layer.cpp -lang-c++
 
-src/main.o: src/local_build.hpp
-src/video_manager.o: src/lm_layer.hpp src/lm_geometry.hpp
-rhmiapp/libNbtAad.so: $(LOCAL_RHMI_SRCS) rhmiapp/home_shortcut.hpp rhmiapp/home_visibility.hpp rhmiapp/home_selection.hpp rhmiapp/settings_watch.hpp src/nbt_paths.hpp src/local_build.hpp src/lm_layer.hpp src/lm_geometry.hpp
+$(CLUSTER_OBJECTS)/src/main.o: src/local_build.hpp
+$(CLUSTER_OBJECTS)/src/video_manager.o: src/lm_layer.hpp src/lm_geometry.hpp
+$(CLUSTER_OUT)/libNbtAad.so: $(LOCAL_RHMI_SRCS) rhmiapp/home_shortcut.hpp rhmiapp/home_visibility.hpp rhmiapp/home_selection.hpp rhmiapp/settings_watch.hpp src/nbt_paths.hpp src/local_build.hpp src/lm_layer.hpp src/lm_geometry.hpp
 
 clean: clean-local
 clean-local:

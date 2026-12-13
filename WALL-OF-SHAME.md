@@ -1,4 +1,4 @@
-# This file contains a list of resellers & people who have a blatant disregard for copyright law and or people who attack, and criticize other people for supporting a free, open source project.
+# This file contains a list of resellers & people who have a blatant disregard for the hard work, effort, and attribution of everyone who contributed this project. They have either violated the licensing, and have no respect for the work we did, pass it off as their own work, or use this project as a means to promote their business.
 1. ApexCoding
 2. BMCM BMW Mercedes Coding Malaysia
 3. Aktiv Tuninghaus
@@ -15,5 +15,7 @@
 14. M Coding
 15. GF Customs
 16. Securecodeperformance
+17. Bimmer Drive
+18. tempadrive
 
-If you find any other resellers, please submit an issue. They'll be listed here for all eternity.
+If you find any other resellers, please submit an issue. They'll be listed here for all eternity unless there is a genuine mistake.

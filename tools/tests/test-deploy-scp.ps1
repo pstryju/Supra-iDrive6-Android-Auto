@@ -80,7 +80,7 @@ try {
         $payloadRoot = Split-Path -Parent $payload.FullName
         $bytes = New-Object byte[] 65537
         for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = $i % 256 }
-        foreach ($file in @('install.sh', 'nbt-aad', 'libNbtAad.so', 'NbtAad.xml', 'NbtAad_ALL_Texts.zip', 'NbtAad_ALL_Images.zip', 'NbtAad.manifest', 'tools/test_display', 'tools/test_controls', 'tools/scp')) {
+        foreach ($file in @('install.sh', 'nbt-aad', 'kombi-player', 'libNbtAad.so', 'NbtAad.xml', 'NbtAad_ALL_Texts.zip', 'NbtAad_ALL_Images.zip', 'NbtAad.manifest', 'tools/test_display', 'tools/test_controls', 'tools/scp')) {
             [IO.File]::WriteAllBytes((Join-Path $payloadRoot $file), $bytes)
         }
         $env:NBT_DEPLOY_TEST_MODE = $mode
@@ -97,7 +97,7 @@ try {
             if ($calls.Contains('cat >') -or $calls.Contains('exec ')) { throw 'Existing scp must not be bootstrapped' }
             if (@($calls -split "`n" | Where-Object { $_ -like 'scp *' }).Count -ne 3) { throw 'Expected native SCP for all three transfers' }
         } elseif ($mode -eq 'missing') {
-            foreach ($file in @('nbt-aad', 'libNbtAad.so', 'tools/test_display', 'tools/test_controls')) {
+            foreach ($file in @('nbt-aad', 'kombi-player', 'libNbtAad.so', 'tools/test_display', 'tools/test_controls')) {
                 if ((Get-FileHash -LiteralPath (Join-Path $payloadRoot $file)).Hash -ne
                     (Get-FileHash -LiteralPath (Join-Path $case.FullName "remote/$file")).Hash) { throw "Binary mismatch: $file" }
             }

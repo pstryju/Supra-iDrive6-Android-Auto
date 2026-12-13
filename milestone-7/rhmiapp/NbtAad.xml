@@ -17,9 +17,27 @@
       <raAction id="28"/>
       <raAction id="29"/>
       <raAction id="30"/>
-      <raAction id="167"/>
       <raAction id="470"/>
       <raAction id="173"/>
+      <hmiAction id="1490" target="19"/>
+      <hmiAction id="1530" target="20"/>
+      <raAction id="1533"/>
+      <hmiAction id="1540" target="21"/>
+      <hmiAction id="1610" target="27"/>
+      <raAction id="1614"/>
+      <raAction id="1615"/>
+      <raAction id="1616"/>
+      <raAction id="1617"/>
+      <raAction id="1543"/>
+      <raAction id="1547"/>
+      <raAction id="1548"/>
+      <raAction id="1494"/>
+      <raAction id="1495"/>
+      <raAction id="1496"/>
+      <raAction id="1497"/>
+      <raAction id="1522"/>
+      <raAction id="1518"/>
+      <raAction id="1514"/>
       <raAction id="174"/>
       <hmiAction id="25" target="12"/>
       <hmiAction id="81" target="15"/>
@@ -29,6 +47,7 @@
       <raAction id="412"/>
       <raAction id="413"/>
       <raAction id="415"/>
+      <raAction id="482"/>
       <raAction id="83"/>
       <raAction id="87"/>
       <raAction id="91"/>
@@ -37,6 +56,7 @@
       <raAction id="474"/>
       <raAction id="478"/>
       <raAction id="486"/>
+      <raAction id="496"/>
       <raAction id="132"/>
       <raAction id="136"/>
       <raAction id="137"/>
@@ -49,6 +69,13 @@
       <raAction id="425"/>
       <raAction id="426"/>
       <raAction id="248"/>
+      <raAction id="490"/>
+      <!-- Settings submenus (rhmiapp-107): pure XML navigation, like hmiAction 80 -> state 14. -->
+      <hmiAction id="1555" target="22"/>
+      <hmiAction id="1556" target="23"/>
+      <hmiAction id="1557" target="24"/>
+      <hmiAction id="1558" target="25"/>
+      <hmiAction id="1559" target="26"/>
     </actions>
     <models>
       <textIdModel id="3" textId="1">
@@ -89,6 +116,8 @@
       <textIdModel id="406" textId="406">
         <synonyms/>
       </textIdModel>
+      <raBoolModel id="483"/>
+      <textIdModel id="484" textId="409"><synonyms/></textIdModel>
       <raBoolModel id="455"/>
       <textIdModel id="417" textId="408">
         <synonyms/>
@@ -126,10 +155,33 @@
       <textIdModel id="165" textId="45">
         <synonyms/>
       </textIdModel>
-      <raBoolModel id="170"/>
-      <textIdModel id="168" textId="46">
-        <synonyms/>
-      </textIdModel>
+      <textIdModel id="1493" textId="100004"><synonyms/></textIdModel>
+      <!-- Cluster panel page (state 20): what the cluster's guidance panel shows while no turn is up. -->
+      <textIdModel id="1532" textId="100009"><synonyms/></textIdModel>
+      <raBoolModel id="1534"/>
+      <textIdModel id="1535" textId="100010"><synonyms/></textIdModel>
+      <!-- Media card (the track drawn instead of the cluster map while no route is up) and its style page (state 21). -->
+      <textIdModel id="1542" textId="100011"><synonyms/></textIdModel>
+      <raBoolModel id="1544"/>
+      <textIdModel id="1545" textId="100012"><synonyms/></textIdModel>
+      <raBoolModel id="1551"/>
+      <raBoolModel id="1552"/>
+      <textIdModel id="1549" textId="100013"><synonyms/></textIdModel>
+      <textIdModel id="1550" textId="100014"><synonyms/></textIdModel>
+      <raBoolModel id="1500"/>
+      <textIdModel id="1504" textId="100005"><synonyms/></textIdModel>
+      <raBoolModel id="1501"/>
+      <textIdModel id="1505" textId="100006"><synonyms/></textIdModel>
+      <raBoolModel id="1502"/>
+      <textIdModel id="1506" textId="100007"><synonyms/></textIdModel>
+      <raBoolModel id="1503"/>
+      <raBoolModel id="1523"/>
+      <textIdModel id="1524" textId="100003"><synonyms/></textIdModel>
+      <raBoolModel id="1519"/>
+      <textIdModel id="1520" textId="100002"><synonyms/></textIdModel>
+      <raBoolModel id="1515"/>
+      <textIdModel id="1516" textId="100001"><synonyms/></textIdModel>
+      <textIdModel id="1507" textId="100008"><synonyms/></textIdModel>
       <raBoolModel id="471"/>
       <textIdModel id="472" textId="49">
         <synonyms/>
@@ -181,6 +233,10 @@
       </textIdModel>
       <raBoolModel id="487"/>
       <textIdModel id="488" textId="53">
+        <synonyms/>
+      </textIdModel>
+      <raBoolModel id="497"/>
+      <textIdModel id="498" textId="57">
         <synonyms/>
       </textIdModel>
       <textIdModel id="134" textId="29">
@@ -235,6 +291,33 @@
         <synonyms/>
       </textIdModel>
       <raBoolModel id="250"/>
+      <!-- "Restart iDrive" row (raAction 490): the label switches between these three while idle / armed / running. -->
+      <textIdModel id="491" textId="54">
+        <synonyms/>
+      </textIdModel>
+      <textIdModel id="493" textId="55">
+        <synonyms/>
+      </textIdModel>
+      <textIdModel id="494" textId="56">
+        <synonyms/>
+      </textIdModel>
+      <!-- Settings submenus (rhmiapp-107): one label per row on the Settings hub, reused as the page title. -->
+      <textIdModel id="1600" textId="100015"><synonyms/></textIdModel>
+      <textIdModel id="1601" textId="100016"><synonyms/></textIdModel>
+      <textIdModel id="1602" textId="100017"><synonyms/></textIdModel>
+      <textIdModel id="1603" textId="100018"><synonyms/></textIdModel>
+      <textIdModel id="1604" textId="100019"><synonyms/></textIdModel>
+      <!-- Show directions page (state 27): when the next maneuver shows in the cluster and the HUD
+           (NBT_KOMBI_NAV_APPROACH idrive / time / distance / off). The row label is also the page title. -->
+      <textIdModel id="1612" textId="100020"><synonyms/></textIdModel>
+      <raBoolModel id="1618"/>
+      <raBoolModel id="1619"/>
+      <raBoolModel id="1620"/>
+      <raBoolModel id="1621"/>
+      <textIdModel id="1622" textId="100021"><synonyms/></textIdModel>
+      <textIdModel id="1623" textId="100022"><synonyms/></textIdModel>
+      <textIdModel id="1624" textId="100023"><synonyms/></textIdModel>
+      <textIdModel id="1625" textId="100024"><synonyms/></textIdModel>
     </models>
     <events>
       <focusEvent id="54" target="16"/>
@@ -297,43 +380,22 @@
           </image>
         </components>
       </hmiState>
-      <!-- Settings (rhmiapp-39): the six checkboxes, reached from the Settings row (hmiAction 80) in hmiState 10.
-           Wired like the About page (state 12): parentId 10, so BACK returns to the menu. Checkboxes in a child state
-           are the normal pattern - BMW's own SecurityMenu.xml: hmiState 856 parentId 854 ("Werkstattmodus") holds four
-           <checkbox> rows, opened from a button in 854. Kept LAST in this list: the framework numbers plugin states
-           50000 + XML order, so appending does not move state 13 (50002) or state 10 (50000). -->
+      <!-- Settings (rhmiapp-39; submenus rhmiapp-107): five rows, each opening a child page of this state, so BACK
+           always returns to Settings. No control sits on this page any more: every one moved to the page it belongs to
+           with the id, model and action it always had, so the saved flags, the handlers and the restart-on-exit
+           snapshot are unchanged. Wired like the About page (state 12): parentId 10 here, 14 on the five pages.
+           Kept ahead of the appended pages: the framework numbers plugin states 50000 + XML order, so 10 (50000) and
+           13 (50002) must not move. -->
       <hmiState id="14" parentId="10" text="Settings" textModel="82">
         <properties>
           <property id="24" value="3"/>
         </properties>
         <components>
-          <checkbox action="24" id="64" model="34" text="Start automatically" textModel="35"/>
-          <checkbox action="26" id="67" model="38" text="Save logs to USB" textModel="39"/>
-          <checkbox action="27" id="68" model="42" text="MENU key opens iDrive" textModel="43"/>
-          <checkbox action="28" id="69" model="44" text="Show driving mode changes" textModel="45"/>
-          <checkbox action="29" id="72" model="46" text="Show navigation in HUD/gauge cluster" textModel="47"/>
-          <checkbox action="426" id="260" model="251" text="Extended character set in HUD" textModel="407"/>
-          <checkbox action="167" id="169" model="170" text="Show directions at any distance" textModel="168"/>
-          <checkbox action="470" id="473" model="471" text="Song title in gauge cluster" textModel="472"/>
-          <checkbox action="173" id="174" model="175" text="Disable logging (performance test)" textModel="176"/>
-          <checkbox action="174" id="180" model="177" text="Prompts on car radio (BT, beta)" textModel="178"/>
-          <checkbox action="30" id="73" model="48" text="Show iDrive warnings" textModel="49"/>
-          <checkbox action="83" id="86" model="84" text="Android Auto over USB" textModel="85"/>
-          <checkbox action="87" id="90" model="88" text="Use Phone GPS" textModel="89"/>
-          <checkbox action="91" id="94" model="92" text="Use WiFi Direct Network (own password)" textModel="93"/>
-          <checkbox action="120" id="123" model="121" text="Use Native Audio instead of Bluetooth" textModel="122"/>
-          <checkbox action="124" id="127" model="125" text="Native Functionality Media Controls Restore" textModel="126"/>
-          <checkbox action="474" id="477" model="475" text="Switch 2 Finger Gesture to Mute" textModel="476"/>
-          <checkbox action="478" id="481" model="479" text="Nav prompts mixed into Music" textModel="480"/>
-          <checkbox action="486" id="489" model="487" text="Disable Entertainment audio source" textModel="488"/>
-          <checkbox action="159" id="162" model="160" text="CarPlay compatibility" textModel="161"/>
-          <checkbox action="248" id="249" model="250" text="Disable Favorites Bar"/>
-          <button action="414" id="407" model="400" text="HUD profiles"/>
-          <separator id="142"/>
-          <button action="132" id="135" model="134" text="Install PF Rules"/>
-          <button action="136" id="140" model="138" text="Check PF Rules"/>
-          <button action="137" id="141" model="139" text="Uninstall PF Rules"/>
-          <button action="420" id="461" text="Car manufacturer"/>
+          <button action="1555" id="1560" model="1600" text="Connection"/>
+          <button action="1556" id="1561" model="1601" text="Audio"/>
+          <button action="1557" id="1562" model="1602" text="Screen &amp; controls"/>
+          <button action="1558" id="1563" model="1603" text="Cluster &amp; HUD"/>
+          <button action="1559" id="1564" model="1604" text="Diagnostics"/>
         </components>
       </hmiState>
       <!-- Build versions, filled when the page is shown (BasicString into two Richtext labels): the daemon build
@@ -353,16 +415,19 @@
           </label>
         </components>
       </hmiState>
-          <hmiState id="54" parentId="14" text="HUD profiles" textModel="400">
+      <!-- HUD profiles: reached from Cluster & HUD (state 25); BACK returns there. -->
+      <hmiState id="54" parentId="25" text="HUD profiles" textModel="400">
         <components>
           <radiobutton action="411" id="408" model="401" text="..." textModel="404"/>
           <radiobutton action="412" id="409" model="402" text="..." textModel="405"/>
           <radiobutton action="415" id="416" model="455" text="F-Series (6WA-F15)" textModel="417"/>
+          <radiobutton action="482" id="485" model="483" text="F-Series (6WA-F30)" textModel="484"/>
           <radiobutton action="413" id="410" model="403" text="..." textModel="406"/>
         </components>
       </hmiState>
 
-      <hmiState id="18" parentId="14" text="Car manufacturer">
+      <!-- Car manufacturer: reached from Connection (state 22); BACK returns there. -->
+      <hmiState id="18" parentId="22" text="Car manufacturer">
         <properties><property id="24" value="3"/></properties>
         <components>
           <radiobutton action="421" id="462" model="450" text="Auto"/>
@@ -372,7 +437,116 @@
           <radiobutton action="425" id="466" model="454" text="Rolls-Royce"/>
         </components>
       </hmiState>
-      </hmiStates>
+      <!-- Cluster map profile: reached from Cluster & HUD (state 25); BACK returns there. -->
+      <hmiState id="19" parentId="25" text="Cluster map profile" textModel="1493">
+        <components>
+          <radiobutton action="1494" id="1510" model="1500" text="Off" textModel="1504"/>
+          <radiobutton action="1495" id="1511" model="1501" text="Automatic" textModel="1505"/>
+          <radiobutton action="1496" id="1512" model="1502" text="Toyota Supra (J29)" textModel="1506"/>
+          <radiobutton action="1497" id="1513" model="1503" text="BMW G30" textModel="1507"/>
+          <radiobutton action="1514" id="1517" model="1515" text="Rolls-Royce IC High HUD" textModel="1516"/>
+          <radiobutton action="1518" id="1521" model="1519" text="BMW F-series 6WB HUD" textModel="1520"/>
+          <radiobutton action="1522" id="1525" model="1523" text="BMW F-series 6WB HUD (NBT layout)" textModel="1524"/>
+        </components>
+      </hmiState>
+      <!-- Cluster panel: reached from Cluster & HUD (state 25); the media card style choice is a page of its own
+           under it (state 21). -->
+      <hmiState id="20" parentId="25" text="Cluster panel" textModel="1532">
+        <properties>
+          <property id="24" value="3"/>
+        </properties>
+        <components>
+          <checkbox action="470" id="473" model="471" text="Song title in gauge cluster" textModel="472"/>
+          <checkbox action="1533" id="1536" model="1534" text="Day and time when no song plays" textModel="1535"/>
+          <checkbox action="1543" id="1546" model="1544" text="Media card instead of map (needs Cluster map profile)" textModel="1545"/>
+          <button action="1540" id="1541" model="1542" text="Media card style"/>
+        </components>
+      </hmiState>
+      <!-- Media card style: reached from Cluster panel (state 20); BACK returns there. -->
+      <hmiState id="21" parentId="20" text="Media card style" textModel="1542">
+        <properties>
+          <property id="24" value="3"/>
+        </properties>
+        <components>
+          <radiobutton action="1547" id="1553" model="1551" text="Minimal" textModel="1549"/>
+          <radiobutton action="1548" id="1554" model="1552" text="Square art" textModel="1550"/>
+        </components>
+      </hmiState>
+      <!-- Appended last (rhmiapp-107): the five Settings submenus. Plugin state ids are 50000 + XML order, so adding
+           them here leaves every context above in place (state 13 stays 50002). -->
+      <hmiState id="22" parentId="14" text="Connection" textModel="1600">
+        <properties><property id="24" value="3"/></properties>
+        <components>
+          <checkbox action="24" id="64" model="34" text="Start automatically" textModel="35"/>
+          <checkbox action="83" id="86" model="84" text="Android Auto over USB" textModel="85"/>
+          <checkbox action="91" id="94" model="92" text="Use WiFi Direct Network (own password)" textModel="93"/>
+          <checkbox action="87" id="90" model="88" text="Use Phone GPS" textModel="89"/>
+          <checkbox action="159" id="162" model="160" text="CarPlay compatibility" textModel="161"/>
+          <!-- A page of its own: hmiAction 420 -> state 18. -->
+          <button action="420" id="461" text="Car manufacturer"/>
+        </components>
+      </hmiState>
+      <hmiState id="23" parentId="14" text="Audio" textModel="1601">
+        <properties><property id="24" value="3"/></properties>
+        <components>
+          <checkbox action="120" id="123" model="121" text="Use Native Audio instead of Bluetooth" textModel="122"/>
+          <checkbox action="124" id="127" model="125" text="Native Functionality Media Controls Restore" textModel="126"/>
+          <checkbox action="478" id="481" model="479" text="Nav prompts mixed into Music" textModel="480"/>
+          <checkbox action="174" id="180" model="177" text="Prompts on car radio (BT, beta)" textModel="178"/>
+          <checkbox action="486" id="489" model="487" text="Disable Entertainment audio source" textModel="488"/>
+          <checkbox action="496" id="499" model="497" text="Show iDrive radio in Android Auto" textModel="498"/>
+        </components>
+      </hmiState>
+      <hmiState id="24" parentId="14" text="Screen &amp; controls" textModel="1602">
+        <properties><property id="24" value="3"/></properties>
+        <components>
+          <checkbox action="27" id="68" model="42" text="MENU key opens iDrive" textModel="43"/>
+          <checkbox action="474" id="477" model="475" text="Switch 2 Finger Gesture to Mute" textModel="476"/>
+          <checkbox action="248" id="249" model="250" text="Disable Favorites Bar"/>
+          <checkbox action="28" id="69" model="44" text="Show driving mode changes" textModel="45"/>
+          <checkbox action="30" id="73" model="48" text="Show iDrive warnings" textModel="49"/>
+        </components>
+      </hmiState>
+      <hmiState id="25" parentId="14" text="Cluster &amp; HUD" textModel="1603">
+        <properties><property id="24" value="3"/></properties>
+        <components>
+          <checkbox action="29" id="72" model="46" text="Show navigation in HUD/gauge cluster" textModel="47"/>
+          <button action="1610" id="1611" model="1612" text="Show directions"/>
+          <checkbox action="426" id="260" model="251" text="Extended character set in HUD" textModel="407"/>
+          <!-- Four pages of their own: Show directions (27), Cluster map profile (19), HUD profiles (54),
+               Cluster panel (20). -->
+          <button action="1490" id="1491" model="1493" text="Cluster map profile"/>
+          <button action="414" id="407" model="400" text="HUD profiles"/>
+          <button action="1530" id="1531" model="1532" text="Cluster panel"/>
+        </components>
+      </hmiState>
+      <hmiState id="26" parentId="14" text="Diagnostics" textModel="1604">
+        <properties><property id="24" value="3"/></properties>
+        <components>
+          <checkbox action="26" id="67" model="38" text="Save logs to USB" textModel="39"/>
+          <checkbox action="173" id="174" model="175" text="Disable logging (performance test)" textModel="176"/>
+          <separator id="142"/>
+          <button action="132" id="135" model="134" text="Install PF Rules"/>
+          <button action="136" id="140" model="138" text="Check PF Rules"/>
+          <button action="137" id="141" model="139" text="Uninstall PF Rules"/>
+          <separator id="495"/>
+          <!-- Reboots the head unit (OnOffDSICommander ecureset). Two presses, refused while moving. -->
+          <button action="490" id="492" model="491" text="Restart iDrive"/>
+        </components>
+      </hmiState>
+      <!-- Appended after every existing state (plugin state ids are 50000 + XML order). -->
+      <hmiState id="27" parentId="25" text="Show directions" textModel="1612">
+        <properties>
+          <property id="24" value="3"/>
+        </properties>
+        <components>
+          <radiobutton action="1614" id="1626" model="1618" text="Like iDrive navigation (default)" textModel="1622"/>
+          <radiobutton action="1615" id="1627" model="1619" text="Shortly before the turn" textModel="1623"/>
+          <radiobutton action="1616" id="1628" model="1620" text="In the last mile" textModel="1624"/>
+          <radiobutton action="1617" id="1629" model="1621" text="At any distance" textModel="1625"/>
+        </components>
+      </hmiState>
+    </hmiStates>
   </pluginApp>
   <!-- One-press entry "Open Android Auto" (raAction 2), right after the menu entry. Property 55 is its UUID: without
        one, iDrive refuses to store a plugin entry on a favourite key. Keep the UUID fixed: a new one orphans keys

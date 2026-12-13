@@ -126,6 +126,12 @@ inline bool usbEnabled() { return usbSettingOn(getenv("NBT_USB"), usbFlagFileSet
 // first and connects over Wi-Fi instead of the cable, which is the one thing USB mode is meant to avoid.
 inline bool wirelessEnabledForTransport() { return wirelessEnabled() && !usbEnabled(); }
 
+// "Switch to USB?" (NBT_USB_OFFER=1 in nbt-aad.env, off by default, for testing): Wi-Fi stays the transport and the USB
+// watcher runs alongside it. A phone plugged in with no session gets USB at once; during a Wi-Fi session it gets a popup
+// (usb_offer.hpp) and only a press switches. Needs Wi-Fi: with "Android Auto over USB" ticked (cable only) or
+// NBT_WIRELESS=0 there is nothing to offer, and those win.
+inline bool usbOfferEnabled() { return envFlag("NBT_USB_OFFER") == 1 && wirelessEnabled() && !usbEnabled(); }
+
 // "Prompts on car radio (BT, beta)" (iDrive Settings checkbox; the "speech-bt" flag, resolved by nbt_paths.hpp so a
 // package install keeps it in its own data dir; NBT_SPEECH_BT=1 / 0 wins either way, same words as NBT_USB). Only
 // meaningful in Bluetooth audio mode, where it turns the speech path on with the nav prompter defaults and keeps the
@@ -184,11 +190,32 @@ inline bool lciMediaKeysEnabled() {
 static const char* const kGestureMuteFlagName = "gesture-mute";
 inline bool gestureSkipEnabled() { return usbSettingOn(getenv("NBT_GESTURE_SKIP"), !flagSet(kGestureMuteFlagName)); }
 inline bool kombiTracksEnabled() { return usbSettingOn(getenv("NBT_KOMBI_TRACKS"), lciMediaKeysEnabled()); }
+// Now-playing list on the J29 cluster (cluster/ric_list_client.hpp, the HUD mirrors it). NBT_KOMBI_LIST=1 / 0 in
+// nbt-aad.env wins. Unset: on for a J29 Supra only (#431) - main() calls applyKombiListDefault() before anything reads
+// it. kombiListEnabled() itself treats unset as on, so whatever runs before that (or in a test) keeps the old meaning.
+inline bool kombiListEnabled() { return envFlag("NBT_KOMBI_LIST") != 0; }
+// Pure (host-tested): the default without NBT_KOMBI_LIST. A Toyota head unit (carplay.ini Manufacturer) whose cluster
+// profile is j29. The profile alone is not enough: clusterProfile() answers "j29" when nothing is set, which is every
+// F-series car without NBT_CLUSTER (#431: their KOMBI is on MOST, the TCP list never connects).
+inline bool kombiListDefault(bool toyota, const char* profile) {
+    return toyota && profile && !strcmp(profile, "j29");
+}
+// Writes the default into NBT_KOMBI_LIST when it is unset (or not an on/off word), so every reader - the list client,
+// the thumb-wheel press binding (car/mfl.hpp), the wheel log - follows it. Returns whether the list is on and sets
+// *fromEnv when nbt-aad.env decided.
+inline bool applyKombiListDefault(bool toyota, const char* profile, bool* fromEnv) {
+    const int f = envFlag("NBT_KOMBI_LIST");
+    if (fromEnv) *fromEnv = f >= 0;
+    if (f >= 0) return f == 1;
+    const bool on = kombiListDefault(toyota, profile);
+    setenv("NBT_KOMBI_LIST", on ? "1" : "0", 1);
+    return on;
+}
 
-inline const char* clusterProfile(char* flag, size_t size) {
+inline const char* clusterProfile(char* flag, size_t size, const char* fallback = "j29") {
     const char* profile = getenv("NBT_CLUSTER");
     if (!(profile && *profile) && flagText("cluster", flag, size)) profile = flag;
-    return profile && *profile ? profile : "j29";
+    return profile && *profile ? profile : fallback;
 }
 // "CarPlay compatibility" (iDrive Settings checkbox, rhmiapp-54-cpcompat; flag kCpCompatFlagName, a hand-made one
 // also counts; NBT_CP_COMPAT=1 / 0 wins either way, same words as NBT_USB). Off by default: for cars that use the
@@ -254,14 +281,23 @@ inline long envRange(const char* name, long def, long lo, long hi) {
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
-// "Show directions at any distance" (Settings checkbox -> flag file): show the next maneuver at once instead of
-// inside the last mile or the last few seconds. Either env var decides on its own and beats the checkbox. Pure so
-// tests/test_kombi_nav.cpp covers the precedence.
+// "Show directions" (Settings > Cluster & HUD > Show directions, radio page -> one word in the data dir file
+// kombi-nav-approach: idrive, time, distance or off, the values of NBT_KOMBI_NAV_APPROACH). The older checkbox
+// "Show directions at any distance" left the flag kombi-nav-anydist; it still means off while the page has never
+// been used (no valid word in the file), and the page removes it on every pick. Either env var decides on its own
+// and beats both. Returns the menu's word (a literal) or NULL: the env decides, or nothing is chosen (idrive).
+// Pure so tests/test_kombi_nav.cpp covers the precedence.
+static const char* const kNavApproachFileName = "kombi-nav-approach";
 static const char* const kNavAnyDistFlagName = "kombi-nav-anydist";
-inline bool navAnyDistanceWanted(const char* envApproach, const char* envMi, bool flag) {
-    if (envApproach && *envApproach) return false;    // NBT_KOMBI_NAV_APPROACH=... decides
-    if (envMi && *envMi) return false;                // NBT_KOMBI_NAV_APPROACH_MI=... decides
-    return flag;
+inline const char* navApproachMenuChoice(const char* envApproach, const char* envMi, const char* fileValue,
+                                         bool anyDistFlag) {
+    static const char* const words[] = { "idrive", "time", "distance", "off" };
+    if (envApproach && *envApproach) return NULL;     // NBT_KOMBI_NAV_APPROACH=... decides
+    if (envMi && *envMi) return NULL;                 // NBT_KOMBI_NAV_APPROACH_MI=... decides
+    if (fileValue)
+        for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
+            if (!strcmp(fileValue, words[i])) return words[i];
+    return anyDistFlag ? "off" : NULL;
 }
 
 // "Disable logging (performance test)": silence both sides. NBT_NO_LOG wins over the checkbox, as with every

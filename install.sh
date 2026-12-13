@@ -29,7 +29,7 @@ HMI=/opt/hmi/ID5/data/ro/Plugins/NbtAad
     echo 'ERROR: Run on hu-omap.'
     exit 1
 }
-for file in nbt-aad libNbtAad.so NbtAad.xml NbtAad_ALL_Texts.zip NbtAad_ALL_Images.zip NbtAad.manifest; do
+for file in nbt-aad kombi-player libNbtAad.so NbtAad.xml NbtAad_ALL_Texts.zip NbtAad_ALL_Images.zip NbtAad.manifest; do
     [ -s "$SOURCE/$file" ] || {
         echo "ERROR: Missing or empty file: $SOURCE/$file"
         exit 1
@@ -78,6 +78,7 @@ install_file() {
     echo "Installed: $target"
 }
 install_file "$SOURCE/nbt-aad" "$APP/nbt-aad" 755
+install_file "$SOURCE/kombi-player" "$APP/kombi-player" 755
 install_file "$SOURCE/libNbtAad.so" "$HMI/libNbtAad.so" 755
 install_file "$SOURCE/NbtAad.xml" "$HMI/NbtAad.xml" 644
 install_file "$SOURCE/NbtAad_ALL_Texts.zip" "$HMI/NbtAad_ALL_Texts.zip" 644
